@@ -392,6 +392,10 @@ class VideoServer(
   ul{list-style:none;padding:0;margin:0 0 12px;text-align:left}
   li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
   li button{min-height:36px;padding:6px 12px;font-size:14px}
+  .logActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .logActions button{padding:9px 4px;overflow-wrap:anywhere}
+  #logStatus{margin:8px 0;color:var(--mut)}
+  #gunlukMetin{user-select:text;-webkit-user-select:text}
   pre{text-align:left;background:var(--field);border-radius:12px;padding:12px;font-size:12px;max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0 0 10px}
   /* ayar alt sekmeleri */
   .alt{display:flex;gap:4px;padding:4px;background:var(--btn);border-radius:12px;margin:0 0 12px}
@@ -499,7 +503,13 @@ class VideoServer(
   <section id="gunluk">
     <div class="card">
       <h2 data-i="h_log"></h2>
-      <button class="gri tam" id="yenile" data-i="btn_refresh" style="margin-bottom:10px"></button>
+      <div class="logActions">
+        <button id="logCopy" data-i="log_copy" disabled></button>
+        <button id="logSave" data-i="log_save" disabled></button>
+        <button id="logShare" data-i="log_share" disabled hidden></button>
+        <button class="gri" id="yenile" data-i="btn_refresh"></button>
+      </div>
+      <div id="logStatus" role="status"></div>
       <pre id="gunlukMetin"></pre>
     </div>
   </section>
@@ -515,6 +525,7 @@ class VideoServer(
 
 var DIL = {
   tr: {
+    log_copy: 'Kopyala', log_save: 'TXT indir', log_share: 'Paylaş', log_done: 'Kopyalandı', log_select: 'Metin seçildi. Kopyala’ya dokunun.',
     tab_send: 'Gönder', tab_settings: 'Ayarlar', tab_update: 'Güncelle', tab_log: 'Günlük',
     h_url: 'Bağlantıdan oynat', btn_url: 'Oynat', btn_bm: 'Yer imi kodunu kopyala', note_bm: "Düz adresli (MP4/HLS) bir videoyu TV'de oynatmak için adresini yapıştırın. Safari'de AirPlay simgesi çıkmayan sitelerde: bu kodu bir yer imine yapıştırın, video sayfasındayken yer imine dokunun. blob/DRM'li videolarda (YouTube, Netflix) çalışmaz; onlar için ekran yansıtmayı kullanın.", m_url_sent: 'TV\'ye gönderildi.', m_copied: 'Kopyalandı.', h_send: "TV'ye gönder", btn_send: 'Gönder', h_remote: 'Kumanda', h_say: "TV'ye mesaj", btn_say: 'Göster',
     c_back: '⏪ 10 sn', c_play: '⏯ Oynat / Duraklat', c_fwd: '10 sn ⏩',
@@ -532,6 +543,7 @@ var DIL = {
     m_uploaded: 'Yüklendi.', m_sending: 'Gönderiliyor, TV oynatmaya başlayabilir...', m_pick_video: 'Önce bir video seç.'
   },
   en: {
+    log_copy: 'Copy', log_save: 'Download TXT', log_share: 'Share', log_done: 'Copied', log_select: 'Text selected. Tap Copy.',
     tab_send: 'Send', tab_settings: 'Settings', tab_update: 'Update', tab_log: 'Log',
     h_url: 'Play a link', btn_url: 'Play', btn_bm: 'Copy bookmarklet', note_bm: "Paste a direct (MP4/HLS) video address to play it on the TV. For sites where Safari shows no AirPlay icon: paste this code into a bookmark, then tap the bookmark while on the video page. Does not work for blob/DRM videos (YouTube, Netflix); use screen mirroring for those.", m_url_sent: 'Sent to the TV.', m_copied: 'Copied.', h_send: 'Send to TV', btn_send: 'Send', h_remote: 'Remote', h_say: 'Message on TV', btn_say: 'Show',
     c_back: '⏪ 10 s', c_play: '⏯ Play / Pause', c_fwd: '10 s ⏩',
@@ -549,6 +561,7 @@ var DIL = {
     m_uploaded: 'Uploaded.', m_sending: 'Sending; the TV can start playing...', m_pick_video: 'Choose a video first.'
   },
   es: {
+    log_copy: 'Copiar', log_save: 'Descargar TXT', log_share: 'Compartir', log_done: 'Copiado', log_select: 'Texto seleccionado. Pulsa Copiar.',
     tab_send: 'Enviar', tab_settings: 'Ajustes', tab_update: 'Actualizar',
     tab_log: 'Registro', h_send: 'Enviar al televisor', btn_send: 'Enviar',
     h_remote: 'Mando', h_say: 'Mensaje en el televisor', btn_say: 'Mostrar', c_back: '⏪ 10 s', c_play: '⏯ Reproducir / Pausa',
@@ -564,6 +577,7 @@ var DIL = {
     m_uploaded: 'Subido.', m_sending: 'Enviando; el televisor puede empezar a reproducir...', m_pick_video: 'Elige primero un vídeo.'
   },
   fr: {
+    log_copy: 'Copier', log_save: 'Télécharger TXT', log_share: 'Partager', log_done: 'Copié', log_select: 'Texte sélectionné. Touchez Copier.',
     tab_send: 'Envoyer', tab_settings: 'Réglages', tab_update: 'Mise à jour',
     tab_log: 'Journal', h_send: 'Envoyer au téléviseur', btn_send: 'Envoyer',
     h_remote: 'Télécommande', h_say: 'Message sur la TV', btn_say: 'Afficher', c_back: '⏪ 10 s', c_play: '⏯ Lecture / Pause',
@@ -579,6 +593,7 @@ var DIL = {
     m_uploaded: 'Envoyé.', m_sending: 'Envoi en cours ; le téléviseur peut commencer la lecture...', m_pick_video: 'Choisissez d\'abord une vidéo.'
   },
   de: {
+    log_copy: 'Kopieren', log_save: 'TXT speichern', log_share: 'Teilen', log_done: 'Kopiert', log_select: 'Text markiert. Auf Kopieren tippen.',
     tab_send: 'Senden', tab_settings: 'Einstellungen', tab_update: 'Update',
     tab_log: 'Protokoll', h_send: 'An den Fernseher senden', btn_send: 'Senden',
     h_remote: 'Fernbedienung', h_say: 'Nachricht auf dem TV', btn_say: 'Anzeigen', c_back: '⏪ 10 s', c_play: '⏯ Wiedergabe / Pause',
@@ -594,6 +609,7 @@ var DIL = {
     m_uploaded: 'Hochgeladen.', m_sending: 'Wird gesendet; der Fernseher kann mit der Wiedergabe beginnen...', m_pick_video: 'Wähle zuerst ein Video.'
   },
   pt: {
+    log_copy: 'Copiar', log_save: 'Baixar TXT', log_share: 'Compartilhar', log_done: 'Copiado', log_select: 'Texto selecionado. Toque em Copiar.',
     tab_send: 'Enviar', tab_settings: 'Ajustes', tab_update: 'Atualizar',
     tab_log: 'Registro', h_send: 'Enviar para a TV', btn_send: 'Enviar',
     h_remote: 'Controle', h_say: 'Mensagem na TV', btn_say: 'Mostrar', c_back: '⏪ 10 s', c_play: '⏯ Reproduzir / Pausar',
@@ -609,6 +625,7 @@ var DIL = {
     m_uploaded: 'Enviado.', m_sending: 'Enviando; a TV pode começar a reproduzir...', m_pick_video: 'Escolha primeiro um vídeo.'
   },
   it: {
+    log_copy: 'Copia', log_save: 'Scarica TXT', log_share: 'Condividi', log_done: 'Copiato', log_select: 'Testo selezionato. Tocca Copia.',
     tab_send: 'Invia', tab_settings: 'Impostazioni', tab_update: 'Aggiorna',
     tab_log: 'Registro', h_send: 'Invia alla TV', btn_send: 'Invia',
     h_remote: 'Telecomando', h_say: 'Messaggio sulla TV', btn_say: 'Mostra', c_back: '⏪ 10 s', c_play: '⏯ Riproduci / Pausa',
@@ -624,6 +641,7 @@ var DIL = {
     m_uploaded: 'Caricato.', m_sending: 'Invio in corso; la TV può iniziare la riproduzione...', m_pick_video: 'Scegli prima un video.'
   },
   ru: {
+    log_copy: 'Копировать', log_save: 'Скачать TXT', log_share: 'Поделиться', log_done: 'Скопировано', log_select: 'Текст выделен. Нажмите Копировать.',
     tab_send: 'Отправка', tab_settings: 'Настройки', tab_update: 'Обновление',
     tab_log: 'Журнал', h_send: 'Отправить на ТВ', btn_send: 'Отправить',
     h_remote: 'Пульт', h_say: 'Сообщение на ТВ', btn_say: 'Показать', c_back: '⏪ 10 с', c_play: '⏯ Пуск / Пауза',
@@ -639,6 +657,7 @@ var DIL = {
     m_uploaded: 'Загружено.', m_sending: 'Отправка; телевизор может начать воспроизведение...', m_pick_video: 'Сначала выберите видео.'
   },
   ja: {
+    log_copy: 'コピー', log_save: 'TXTを保存', log_share: '共有', log_done: 'コピーしました', log_select: '選択したテキストをコピーしてください。',
     tab_send: '送信', tab_settings: '設定', tab_update: 'アップデート',
     tab_log: 'ログ', h_send: 'テレビに送信', btn_send: '送信',
     h_remote: 'リモコン', h_say: 'テレビにメッセージ', btn_say: '表示', c_back: '⏪ 10 秒', c_play: '⏯ 再生 / 一時停止',
@@ -654,6 +673,7 @@ var DIL = {
     m_uploaded: 'アップロードしました。', m_sending: '送信中です。テレビは再生を開始できます...', m_pick_video: '先に動画を選択してください。'
   },
   ko: {
+    log_copy: '복사', log_save: 'TXT 저장', log_share: '공유', log_done: '복사됨', log_select: '선택한 텍스트를 복사하세요.',
     tab_send: '보내기', tab_settings: '설정', tab_update: '업데이트',
     tab_log: '로그', h_send: 'TV로 보내기', btn_send: '보내기',
     h_remote: '리모컨', h_say: 'TV에 메시지', btn_say: '표시', c_back: '⏪ 10초', c_play: '⏯ 재생 / 일시정지',
@@ -669,6 +689,7 @@ var DIL = {
     m_uploaded: '업로드했습니다.', m_sending: '보내는 중입니다. TV가 재생을 시작할 수 있습니다...', m_pick_video: '먼저 동영상을 선택하세요.'
   },
   zh: {
+    log_copy: '复制', log_save: '下载 TXT', log_share: '分享', log_done: '已复制', log_select: '已选中文本，请点复制。',
     tab_send: '发送', tab_settings: '设置', tab_update: '更新',
     tab_log: '日志', h_send: '发送到电视', btn_send: '发送',
     h_remote: '遥控', h_say: '在电视上显示消息', btn_say: '显示', c_back: '⏪ 10 秒', c_play: '⏯ 播放 / 暂停',
@@ -684,6 +705,7 @@ var DIL = {
     m_uploaded: '已上传。', m_sending: '正在发送;电视可以开始播放...', m_pick_video: '请先选择视频。'
   },
   ar: {
+    log_copy: 'نسخ', log_save: 'تنزيل TXT', log_share: 'مشاركة', log_done: 'تم النسخ', log_select: 'تم تحديد النص. اضغط على نسخ.',
     tab_send: 'إرسال', tab_settings: 'الإعدادات', tab_update: 'تحديث',
     tab_log: 'السجل', h_send: 'إرسال إلى التلفاز', btn_send: 'إرسال',
     h_remote: 'جهاز التحكم', h_say: 'رسالة على التلفاز', btn_say: 'عرض', c_back: '⏪ 10 ث', c_play: '⏯ تشغيل / إيقاف مؤقت',
@@ -721,6 +743,7 @@ function depo() { try { return bagimsiz ? localStorage : sessionStorage; } catch
 function pinOku() { try { var d = depo(); return d ? (d.getItem('pin') || '') : ''; } catch (e) { return ''; } }
 function pinYaz(v) { try { var d = depo(); if (d) d.setItem('pin', v); } catch (e) {} }
 pinInput.value = params.get('pin') || pinOku();
+pinInput.oninput = function () { ++logRequest; setLog(''); };
 pinInput.onchange = function () { pinYaz(pin()); canli = false; hepsiniYukle(); };
 if (params.get('pin')) pinYaz(pin());
 
@@ -834,13 +857,60 @@ document.getElementById('apkGonder').onclick = function () {
   xhr.send(f);
 };
 
-function gunlukYukle() {
-  api('/log').then(function (t) {
-    var p = document.getElementById('gunlukMetin');
-    p.textContent = t;
-    p.scrollTop = p.scrollHeight;
-  }).catch(hata);
+var logView = document.getElementById('gunlukMetin');
+var logStatus = document.getElementById('logStatus');
+var logCopy = document.getElementById('logCopy');
+var logSave = document.getElementById('logSave');
+var logShare = document.getElementById('logShare');
+var logRequest = 0;
+logShare.hidden = !navigator.share;
+function setLog(t) {
+  logStatus.textContent = '';
+  logView.textContent = t;
+  logCopy.disabled = logSave.disabled = logShare.disabled = !t;
 }
+function gunlukYukle() {
+  var request = ++logRequest;
+  setLog('');
+  if (!pin()) { mesaj(L10('m_enterpin')); return; }
+  api('/log').then(function (t) {
+    if (request !== logRequest) return;
+    setLog(t);
+    logView.scrollTop = logView.scrollHeight;
+  }).catch(function (e) { if (request === logRequest) hata(e); });
+}
+// Local HTTP pages often lack the secure-context clipboard and share APIs.
+function copySelection() {
+  var selection = window.getSelection();
+  var range = document.createRange();
+  range.selectNodeContents(logView);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  var copied = false;
+  try { copied = document.execCommand('copy'); } catch (e) {}
+  if (copied) selection.removeAllRanges();
+  logStatus.textContent = L10(copied ? 'log_done' : 'log_select');
+}
+logCopy.onclick = function () {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return copySelection();
+  navigator.clipboard.writeText(logView.textContent).then(function () {
+    logStatus.textContent = L10('log_done');
+  }, copySelection);
+};
+logSave.onclick = function () {
+  var a = document.createElement('a');
+  a.download = 'tv-alici-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+  a.href = URL.createObjectURL(new Blob([logView.textContent], {type:'text/plain;charset=utf-8'}));
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+};
+logShare.onclick = function () {
+  navigator.share({text:logView.textContent}).catch(function (e) {
+    if (e.name !== 'AbortError') hata(e);
+  });
+};
 document.getElementById('yenile').onclick = gunlukYukle;
 
 // ---- Video gonderme (birden fazla dosya sirayla yuklenir; ilki hemen oynar) ----
@@ -1033,7 +1103,7 @@ var sekmeAdlari = ['kumanda', 'gonder', 'ayar', 'guncelle', 'gunluk'];
 var aktifSekme = 'kumanda';
 function grup(ad) { return (ad === 'guncelle' || ad === 'gunluk') ? 'ayar' : ad; }
 
-function sekmeAc(ad) {
+function sekmeAc(ad, initial) {
   if (sekmeAdlari.indexOf(ad) < 0) ad = 'kumanda';
   aktifSekme = ad;
   for (var i = 0; i < sekmeAdlari.length; i++) {
@@ -1052,7 +1122,7 @@ function sekmeAc(ad) {
     ab[k].className = ab[k].getAttribute('data-sekme') === ad ? 'aktif' : '';
   }
   try { history.replaceState(null, '', location.pathname + location.search + '#' + ad); } catch (e) {}
-  if (ad === 'gunluk' && pin()) gunlukYukle();
+  if (!initial && ad === 'gunluk' && pin()) gunlukYukle();
 }
 
 var tabDugmeleri = document.querySelectorAll('.tabbar button');
@@ -1067,7 +1137,7 @@ window.onhashchange = function () { sekmeAc(location.hash.slice(1)); };
 
 dolgu(seek);
 dolgu(ses);
-sekmeAc(location.hash.slice(1));
+sekmeAc(location.hash.slice(1), true);
 hepsiniYukle();
 </script>
 </body></html>
