@@ -482,6 +482,28 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun acquireStreamWifi() {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager ?: return
+        fun acquire(mode: Int) {
+            wifiLock = wm.createWifiLock(mode, "tvalici:stream").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            try {
+                acquire(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
+                appendLog("Wi-Fi low latency lock acquired")
+                return
+            } catch (e: Exception) {
+                appendLog("Wi-Fi low latency unavailable: ${e.javaClass.simpleName}")
+            }
+        }
+        acquire(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+        appendLog("Wi-Fi high performance lock acquired")
+    }
+
     /** Holds the CPU and Wi-Fi locks while audio or mirroring is running, and releases them when it ends. */
     private fun syncStreamLocks() {
         val need = audioStreaming || mirrorActive
@@ -493,15 +515,9 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                         setReferenceCounted(false)
                     }
                 }
-                if (wifiLock == null) {
-                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-                    @Suppress("DEPRECATION")
-                    wifiLock = wm?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "tvalici:stream")
-                        ?.apply { setReferenceCounted(false) }
-                }
                 // Upper bound so the battery is not drained if forgotten. After 6 hours the lock is released automatically; if streaming continues, it is re-acquired at the next audio/mirroring state change.
                 if (wakeLock?.isHeld != true) wakeLock?.acquire(6 * 60 * 60 * 1000L)
-                if (wifiLock?.isHeld != true) wifiLock?.acquire()
+                if (wifiLock?.isHeld != true) acquireStreamWifi()
             } else {
                 if (wakeLock?.isHeld == true) wakeLock?.release()
                 if (wifiLock?.isHeld == true) wifiLock?.release()
@@ -1637,6 +1653,23 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         }
     }
 
+    private val lanChanges = LanChanges()
+    private val refreshDiscovery = Runnable {
+        if (!isDestroyed && lanChanges.connected) {
+            appendLog("LAN changed, refreshing AirPlay and RAOP discovery")
+            airplayAdvertiser?.restart()
+        }
+    }
+
+    private fun updateLan(network: Network, addresses: Set<String>) {
+        mainHandler.post {
+            if (!isDestroyed && lanChanges.update(network.toString(), addresses)) {
+                mainHandler.removeCallbacks(refreshDiscovery)
+                mainHandler.postDelayed(refreshDiscovery, 1000)
+            }
+        }
+    }
+
     /** Refreshes the address, the QR code and the label when Wi-Fi/DHCP changes. */
     private fun watchNetwork() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -1647,10 +1680,13 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             }
             override fun onLost(network: Network) {
                 appendLog("Network lost: $network")
+                updateLan(network, emptySet())
                 refreshAddress()
             }
             override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
                 val addresses = lp.linkAddresses.map { it.address }
+                updateLan(network, addresses.filterNot { it.isLoopbackAddress || it.isAnyLocalAddress }
+                    .mapNotNull { it.hostAddress }.toSet())
                 appendLog("Network $network: ${lp.interfaceName}, " +
                     "IPv4=${addresses.count { it is java.net.Inet4Address }}, " +
                     "IPv6=${addresses.count { it is java.net.Inet6Address }}")
@@ -1658,7 +1694,10 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             }
         }
         try {
-            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            cm.registerNetworkCallback(NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build(), cb)
             netCallback = cb
         } catch (e: Exception) {
             appendLog("Could not start network monitoring: ${e.message}")

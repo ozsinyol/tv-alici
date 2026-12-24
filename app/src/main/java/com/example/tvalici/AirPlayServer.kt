@@ -224,6 +224,7 @@ class AirPlayServer(
 
     private fun handle(socket: Socket) {
         log("Connection: ${socket.inetAddress.hostAddress}")
+        socket.enableAirPlayKeepAlive("Control", ::log)
         val session = Session(socket)
         val connectedNs = System.nanoTime()
         var lastRequestNs = 0L

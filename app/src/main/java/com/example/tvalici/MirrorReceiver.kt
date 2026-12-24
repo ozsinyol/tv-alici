@@ -68,6 +68,7 @@ class MirrorReceiver(
                 connectedNs = System.nanoTime()
                 client = s
                 if (!running) return@thread
+                s.enableAirPlayKeepAlive("Mirror") { log(it) }
                 s.tcpNoDelay = true
                 log("Mirroring connection: ${s.inetAddress.hostAddress}")
                 readLoop(s)

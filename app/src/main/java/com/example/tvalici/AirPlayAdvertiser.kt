@@ -59,16 +59,20 @@ class AirPlayAdvertiser(
     private val listeners = mutableListOf<NsdManager.RegistrationListener>()
     private val handler = Handler(Looper.getMainLooper())
 
+    private var disposed = false
+
     /** Re-advertises the services under the new name when the name changes. */
     fun restart() {
         // Also called from the web server thread; only the main thread should touch the listeners list.
         handler.post {
-            stop()
+            if (disposed) return@post
+            unregisterAll()
             handler.postDelayed({ start() }, 800)
         }
     }
 
     fun start() {
+        if (disposed || listeners.isNotEmpty()) return
         register(
             "_airplay._tcp",
             airplay.name,
@@ -107,6 +111,11 @@ class AirPlayAdvertiser(
     }
 
     fun stop() {
+        disposed = true
+        unregisterAll()
+    }
+
+    private fun unregisterAll() {
         handler.removeCallbacksAndMessages(null)
         for (l in listeners) {
             try {
@@ -118,20 +127,29 @@ class AirPlayAdvertiser(
         listeners.clear()
     }
 
-    private fun register(type: String, serviceName: String, txt: Map<String, String>) {
+    private fun register(type: String, serviceName: String, txt: Map<String, String>, attempt: Int = 0) {
         val si = NsdServiceInfo()
         si.serviceName = serviceName
         si.serviceType = type
         si.port = servicePort
         for ((k, v) in txt) si.setAttribute(k, v)
 
+        fun failed(listener: NsdManager.RegistrationListener, reason: String) {
+            handler.post {
+                if (!listeners.remove(listener) || disposed) return@post
+                onLog("mDNS error $reason ($type), attempt ${attempt + 1}")
+                if (attempt < 3) handler.postDelayed({
+                    if (!disposed) register(type, serviceName, txt, attempt + 1)
+                }, 1000L shl attempt)
+            }
+        }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
                 onLog("mDNS advertising: ${serviceInfo.serviceName} ($type)")
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                onLog("mDNS error $errorCode ($type)")
+                failed(this, errorCode.toString())
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
@@ -139,6 +157,10 @@ class AirPlayAdvertiser(
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
         }
         listeners.add(listener)
-        nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, listener)
+        try {
+            nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (e: RuntimeException) {
+            failed(listener, e.javaClass.simpleName)
+        }
     }
 }
