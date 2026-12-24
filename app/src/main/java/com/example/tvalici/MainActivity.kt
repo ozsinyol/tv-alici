@@ -1641,8 +1641,21 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     private fun watchNetwork() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = refreshAddress()
-            override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) = refreshAddress()
+            override fun onAvailable(network: Network) {
+                appendLog("Network available: $network")
+                refreshAddress()
+            }
+            override fun onLost(network: Network) {
+                appendLog("Network lost: $network")
+                refreshAddress()
+            }
+            override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
+                val addresses = lp.linkAddresses.map { it.address }
+                appendLog("Network $network: ${lp.interfaceName}, " +
+                    "IPv4=${addresses.count { it is java.net.Inet4Address }}, " +
+                    "IPv6=${addresses.count { it is java.net.Inet6Address }}")
+                refreshAddress()
+            }
         }
         try {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)

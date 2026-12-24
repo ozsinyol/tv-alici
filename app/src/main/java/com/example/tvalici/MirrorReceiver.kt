@@ -56,18 +56,28 @@ class MirrorReceiver(
         )
     }
 
+    // Written and read only on the mirror receiver thread.
+    private var lastPayloadNs = 0L
+    private var connectedNs = 0L
+
     fun start() {
         thread(name = "mirror-recv", isDaemon = true) {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
             try {
                 val s = serverSocket.accept()
+                connectedNs = System.nanoTime()
                 client = s
                 if (!running) return@thread
                 s.tcpNoDelay = true
                 log("Mirroring connection: ${s.inetAddress.hostAddress}")
                 readLoop(s)
             } catch (e: Exception) {
-                if (running) log("Mirroring error: ${e.javaClass.simpleName} ${e.message}")
+                if (running) {
+                    val now = System.nanoTime()
+                    fun age(ns: Long) = if (ns == 0L) "none" else "${(now - ns) / 1_000_000}ms"
+                    log("Mirroring error: ${e.javaClass.simpleName} ${e.message}, " +
+                        "uptime=${age(connectedNs)}, last complete packet=${age(lastPayloadNs)} ago")
+                }
             } finally {
                 val wasRunning = running
                 stop()
@@ -137,6 +147,7 @@ class MirrorReceiver(
                 MirrorPipeline.readPayload(input, payload, size)
                 val arrivedNs = System.nanoTime()
 
+                lastPayloadNs = arrivedNs
                 packets++
                 if (packets <= 6) log("Packet #$packets type=$type size=$size")
 

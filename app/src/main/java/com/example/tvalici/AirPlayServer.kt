@@ -225,6 +225,9 @@ class AirPlayServer(
     private fun handle(socket: Socket) {
         log("Connection: ${socket.inetAddress.hostAddress}")
         val session = Session(socket)
+        val connectedNs = System.nanoTime()
+        var lastRequestNs = 0L
+        var lastFeedbackNs = 0L
         synchronized(sessions) { sessions.add(session) }
         try {
             socket.use { s ->
@@ -265,13 +268,19 @@ class AirPlayServer(
                     // After /reverse the iPhone replies to our /event requests: swallow them.
                     if (method.startsWith("HTTP/")) continue
 
+                    lastRequestNs = System.nanoTime()
+                    if (uri == "/feedback") lastFeedbackNs = lastRequestNs
                     // Do not log the frequent heartbeat requests.
                     if (uri != "/feedback") log("$method ${shortUri(uri)} ($length B)")
                     respond(session, out, proto, method, uri, headers, body)
                 }
             }
         } catch (e: Exception) {
-            log("Connection closed: ${e.message}")
+            val now = System.nanoTime()
+            fun age(ns: Long) = if (ns == 0L) "none" else "${(now - ns) / 1_000_000}ms"
+            log("Connection closed: ${e.javaClass.simpleName} ${e.message}, " +
+                "uptime=${age(connectedNs)}, last request=${age(lastRequestNs)}, " +
+                "last feedback=${age(lastFeedbackNs)}, mirror=${session.mirror != null}")
         } finally {
             synchronized(sessions) { sessions.remove(session) }
             if (reverse === session) reverse = null
