@@ -62,6 +62,7 @@ class MirrorReceiver(
             try {
                 val s = serverSocket.accept()
                 client = s
+                if (!running) return@thread
                 s.tcpNoDelay = true
                 log("Mirroring connection: ${s.inetAddress.hostAddress}")
                 readLoop(s)
@@ -94,8 +95,10 @@ class MirrorReceiver(
     private fun readLoop(socket: Socket) {
         val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 1 shl 16))
         val header = ByteArray(128)
+        val hb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val sourceClock = MirrorPipeline.SourceClock()
         var frames = 0
-        MirrorStats.reset()
+        decoder.beginStats()
         var packets = 0
         // Measurement: the arrival time between consecutive frames (network jitter).
         var lastArrivalNs = 0L
@@ -106,7 +109,7 @@ class MirrorReceiver(
         // Measurement: the difference between the frame timestamp (iPhone clock, 2^-32 s) and the arrival time = network jitter;
         // gaps in the timestamps themselves = the source (iPhone) did not produce frames.
         var arr0 = 0L
-        var ts0 = 0L
+        var pts0 = 0L
         var lastTs = 0L
         // Jitter buffer: d = arrival - (iPhone timestamp); the smallest d (sliding window) = the best case of network delay.
         // j = d - minD = this frame's extra delay. Draw time = arrival - j + buffer: however late a frame arrives
@@ -121,105 +124,115 @@ class MirrorReceiver(
         var adaptCount = 0
         while (running) {
             input.readFully(header)
-            val hb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
             val size = hb.getInt(0)
             val type = header[4].toInt() and 0xff
-            if (size < 0 || size > 16 * 1024 * 1024) {
+            if (size < 0 || size > MirrorPipeline.MAX_PACKET_BYTES) {
                 log("Invalid packet size: $size")
                 return
             }
-            val payload = ByteArray(size)
-            if (size > 0) input.readFully(payload)
+            val pooled = type == 0
+            val payload = if (pooled) decoder.acquireFrameBuffer(size) else ByteArray(size)
+            var transferred = false
+            try {
+                if (size > 0) input.readFully(payload)
+                val arrivedNs = System.nanoTime()
 
-            packets++
-            if (packets <= 6) log("Packet #$packets type=$type size=$size")
+                packets++
+                if (packets <= 6) log("Packet #$packets type=$type size=$size")
 
-            when (type) {
-                0 -> {
-                    // Always decrypt: the key stream must stay aligned even if a packet is skipped.
-                    // Decrypted in place (same array): no second array allocation + copy per frame.
-                    val n = cipher.update(payload, 0, size, payload, 0)
-                    if (n != size) {
-                        log("Decrypted size mismatch ($n != $size)")
-                        return
-                    }
-                    val kind = toAnnexB(payload, size)
-                    if (kind != FRAME_INVALID) {
-                        val now = System.nanoTime()
-                        if (lastArrivalNs != 0L) {
-                            val gap = now - lastArrivalNs
-                            gapSumNs += gap
-                            if (gap > gapMaxNs) gapMaxNs = gap
-                            if (gap > 50_000_000L) gapOver50++
-                            gapCount++
+                when (type) {
+                    0 -> {
+                        // Always decrypt: the key stream must stay aligned even if a packet is skipped.
+                        // Decrypted in place (same array): no second array allocation + copy per frame.
+                        val n = cipher.update(payload, 0, size, payload, 0)
+                        if (n != size) {
+                            log("Decrypted size mismatch ($n != $size)")
+                            return
                         }
-                        lastArrivalNs = now
-                        val ts = hb.getLong(8)
-                        val bufferNs = SyncSettings.effectiveJitterMs * 1_000_000L
-                        var j = 0L
-                        if (frames == 0) {
-                            arr0 = now
-                            ts0 = ts
-                            winStartNs = now
-                            SyncSettings.mirrorLive = true
-                        } else {
-                            val tsRelNs = ((ts - ts0).toDouble() * 1e9 / 4294967296.0).toLong()
-                            val d = (now - arr0) - tsRelNs
-                            if (d < curMinD) curMinD = d
-                            if (now - winStartNs > 10_000_000_000L) { // 10 s window: adapts to clock drift / route changes
-                                prevMinD = curMinD
-                                curMinD = d
-                                winStartNs = now
+                        val kind = toAnnexB(payload, size)
+                        if (kind != FRAME_INVALID) {
+                            val now = arrivedNs
+                            if (lastArrivalNs != 0L) {
+                                val gap = now - lastArrivalNs
+                                gapSumNs += gap
+                                if (gap > gapMaxNs) gapMaxNs = gap
+                                if (gap > 50_000_000L) gapOver50++
+                                gapCount++
                             }
-                            j = d - minOf(curMinD, prevMinD)
-                            if (j > 3_000_000_000L) {
-                                // The timestamp alignment broke (clock jump etc.): rebuild the baseline.
+                            lastArrivalNs = now
+                            val ts = hb.getLong(8)
+                            val ptsUs = sourceClock.next(ts, arrivedNs)
+                            val bufferNs = SyncSettings.effectiveJitterMs * 1_000_000L
+                            var j = 0L
+                            if (frames == 0) {
                                 arr0 = now
-                                ts0 = ts
-                                curMinD = Long.MAX_VALUE
-                                prevMinD = Long.MAX_VALUE
+                                pts0 = ptsUs
                                 winStartNs = now
-                                j = 0L
+                                curMinD = 0L
+                                SyncSettings.mirrorLive = true
+                            } else {
+                                val tsRelNs = (ptsUs - pts0) * 1000L
+                                val d = (now - arr0) - tsRelNs
+                                if (d < curMinD) curMinD = d
+                                if (now - winStartNs > 10_000_000_000L) { // 10 s window: adapts to clock drift / route changes
+                                    prevMinD = curMinD
+                                    curMinD = d
+                                    winStartNs = now
+                                }
+                                j = d - minOf(curMinD, prevMinD)
+                                if (j > 3_000_000_000L) {
+                                    // The timestamp alignment broke (clock jump etc.): rebuild the baseline.
+                                    arr0 = now
+                                    pts0 = ptsUs
+                                    curMinD = 0L
+                                    prevMinD = Long.MAX_VALUE
+                                    winStartNs = now
+                                    j = 0L
+                                }
+                                if ((ts - lastTs).toDouble() * 1000.0 / 4294967296.0 > 50.0) srcGapOver50++
                             }
-                            if ((ts - lastTs).toDouble() * 1000.0 / 4294967296.0 > 50.0) srcGapOver50++
-                        }
-                        jitSamples[frames % 300] = j
-                        if (frames > 0 && SyncSettings.jitterBufferMs < 0) {
-                            adaptSamples[adaptCount++] = j
-                            if (adaptCount == adaptSamples.size) {
-                                autoTune(adaptSamples)
-                                adaptCount = 0
+                            jitSamples[frames % 300] = j
+                            if (frames > 0 && SyncSettings.jitterBufferMs < 0) {
+                                adaptSamples[adaptCount++] = j
+                                if (adaptCount == adaptSamples.size) {
+                                    autoTune(adaptSamples)
+                                    adaptCount = 0
+                                }
                             }
+                            lastTs = ts
+                            val targetNs = if (bufferNs > 0) now - j + bufferNs else 0L
+                            frames++
+                            decoder.stats.frames = frames.toLong()
+                            // Ownership passes to the decoder, even if it rejects this frame.
+                            transferred = true
+                            decoder.feed(payload, size, kind == FRAME_IDR, targetNs, arrivedNs, ptsUs)
+                            if (frames == 1) log("First frame given to the decoder")
+                            if (frames % 300 == 0) {
+                                val avg = if (gapCount > 0) gapSumNs / gapCount / 1000 else 0L
+                                log(
+                                    "Frames: $frames | arrival interval avg ${avg / 1000}.${(avg % 1000) / 100} ms, " +
+                                        "max ${gapMaxNs / 1_000_000} ms, over 50 ms: $gapOver50"
+                                )
+                                val sorted = jitSamples.copyOf().also { it.sort() }
+                                val over = sorted.count { it > bufferNs }
+                                log(
+                                    "Jitter: p50 ${fmtMs(sorted[149])}, p95 ${fmtMs(sorted[284])}, p99 ${fmtMs(sorted[296])}, " +
+                                        "max ${fmtMs(sorted[299])} ms | buffer ${SyncSettings.effectiveJitterMs} ms" +
+                                        "${if (SyncSettings.jitterBufferMs < 0) " (otomatik)" else ""}, " +
+                                        "frames over the buffer: $over/300 | gaps over 50 ms on the iPhone: $srcGapOver50"
+                                )
+                                gapSumNs = 0L; gapMaxNs = 0L; gapCount = 0; gapOver50 = 0
+                                srcGapOver50 = 0
+                            }
+                        } else if (frames < 3) {
+                            log("Invalid frame format (the key may be wrong)")
                         }
-                        lastTs = ts
-                        val targetNs = if (bufferNs > 0) now - j + bufferNs else 0L
-                        decoder.feed(payload, size, kind == FRAME_IDR, targetNs)
-                        frames++
-                        MirrorStats.frames = frames.toLong()
-                        if (frames == 1) log("First frame given to the decoder")
-                        if (frames % 300 == 0) {
-                            val avg = if (gapCount > 0) gapSumNs / gapCount / 1000 else 0L
-                            log(
-                                "Frames: $frames | arrival interval avg ${avg / 1000}.${(avg % 1000) / 100} ms, " +
-                                    "max ${gapMaxNs / 1_000_000} ms, over 50 ms: $gapOver50"
-                            )
-                            val sorted = jitSamples.copyOf().also { it.sort() }
-                            val over = sorted.count { it > bufferNs }
-                            log(
-                                "Jitter: p50 ${fmtMs(sorted[149])}, p95 ${fmtMs(sorted[284])}, p99 ${fmtMs(sorted[296])}, " +
-                                    "max ${fmtMs(sorted[299])} ms | buffer ${SyncSettings.effectiveJitterMs} ms" +
-                                    "${if (SyncSettings.jitterBufferMs < 0) " (otomatik)" else ""}, " +
-                                    "frames over the buffer: $over/300 | gaps over 50 ms on the iPhone: $srcGapOver50"
-                            )
-                            gapSumNs = 0L; gapMaxNs = 0L; gapCount = 0; gapOver50 = 0
-                            srcGapOver50 = 0
-                        }
-                    } else if (frames < 3) {
-                        log("Invalid frame format (the key may be wrong)")
                     }
+                    1 -> handleCodecPacket(header, payload)
+                    else -> {} // heartbeat / report
                 }
-                1 -> handleCodecPacket(header, payload)
-                else -> {} // heartbeat / report
+            } finally {
+                if (pooled && !transferred) decoder.recycleFrameBuffer(payload)
             }
         }
     }

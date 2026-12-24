@@ -16,67 +16,87 @@ class MirrorDecoder(
     private var codec: MediaCodec? = null
     private var currentSps: ByteArray? = null
     private var currentPps: ByteArray? = null
-    private var ptsUs = 0L
-    private var dropped = 0
+    internal val stats = MirrorStats.Session()
+    @Synchronized
+    internal fun beginStats() { if (!released) MirrorStats.current = stats }
 
-    // Measurement: the moment a frame enters the decoder is stored (in pts order), and the delay is computed at the output.
-    private val inputNs = LongArray(256)
+    private val pool = MirrorPipeline.BufferPool()
+    private val queue = MirrorPipeline.FrameQueue()
+    internal fun acquireFrameBuffer(size: Int): ByteArray = pool.acquire(size)
+    internal fun recycleFrameBuffer(data: ByteArray) = pool.recycle(data)
 
     private val startCode = byteArrayOf(0, 0, 0, 1)
+    private var currentWidth = 0
+    private var currentHeight = 0
 
-    // Audio/video offset: frames are held for SyncSettings.videoDelayMs from the moment they arrive.
-    // targetNs: the moment the frame should be drawn when the buffer is on (0: no buffer, arrivedNs is used).
-    private class Frame(val data: ByteArray, val len: Int, val arrivedNs: Long, val targetNs: Long) {
-        val baseNs: Long get() = if (targetNs != 0L && targetNs - arrivedNs <= 500_000_000L) targetNs else arrivedNs
-    }
-
-    private val queue = java.util.concurrent.LinkedBlockingQueue<Frame>()
+    private data class Timing(val arrivedNs: Long, val submittedNs: Long)
+    // Per-codec map: real source PTS is no longer a fixed-rate ring index.
+    private var timings = LinkedHashMap<Long, Timing>()
 
     @Volatile
     private var released = false
-
-    // After a backlog, P frames are dropped until the next key frame (IDR) (a short freeze instead of a corrupt picture).
     @Volatile
-    private var waitKey = false
+    private var generation = 0L
 
-    // Until the decoder outputs its first frame (~0.6 s at startup) the queue naturally builds up; the protection does not kick in.
+    // Written under the decoder lock. An IDR is required after losing references.
+    private var waitKey = true
     @Volatile
     private var outputStarted = false
-    private var skipped = 0
 
     init {
         thread(name = "mirror-sched", isDaemon = true) {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
             while (!released) {
-                val f = (try {
-                    queue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                val f = try {
+                    queue.poll(100)
                 } catch (e: InterruptedException) {
                     null
-                }) ?: continue
-                while (!released) {
-                    val remaining = f.baseNs + SyncSettings.videoDelayMs * 1_000_000L - System.nanoTime()
-                    if (remaining <= 0) break
-                    java.util.concurrent.locks.LockSupport.parkNanos(minOf(remaining, 10_000_000L))
+                } ?: continue
+                try {
+                    updateQueueStats()
+                    while (!released && f.generation == generation) {
+                        val remaining = f.baseNs() + SyncSettings.videoDelayMs * 1_000_000L - System.nanoTime()
+                        if (remaining <= 0) break
+                        java.util.concurrent.locks.LockSupport.parkNanos(minOf(remaining, 10_000_000L))
+                    }
+                    feedNow(f)
+                } finally {
+                    pool.recycle(f.data)
                 }
-                if (!released) feedNow(f.data, f.len, f.arrivedNs)
             }
         }
+    }
+
+    private fun updateQueueStats() {
+        stats.queueFrames = queue.size()
+        stats.queueBytes = queue.bytes()
+    }
+
+    /** Invalidate queued AND scheduler-held frames without recycling the latter before use ends. */
+    private fun discardBacklog() {
+        generation++
+        stats.dropped += queue.clear(pool).toLong()
+        waitKey = true
+        updateQueueStats()
     }
 
     /** Re-creates the decoder if SPS/PPS changed (or arrived for the first time). */
     @Synchronized
     fun configure(sps: ByteArray, pps: ByteArray, width: Int, height: Int) {
-        if (codec != null &&
+        if (released) return
+        if (codec != null && currentWidth == width && currentHeight == height &&
             currentSps?.contentEquals(sps) == true &&
             currentPps?.contentEquals(pps) == true
         ) return
 
+        discardBacklog()
         releaseCodec()
         val surface = surfaceProvider()
         if (surface == null || !surface.isValid) {
             log("Video surface is not ready")
             return
         }
+        var candidate: MediaCodec? = null
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(startCode + sps))
@@ -86,69 +106,86 @@ class MirrorDecoder(
             // Run the decoder at full speed (the real-time hint); it should not stay in a low-power/low-speed mode.
             format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
             val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            candidate = c
             applyVendorLowLatency(format, c.name)
             c.configure(format, surface, null, 0)
             c.start()
             codec = c
             currentSps = sps
             currentPps = pps
-            ptsUs = 0L
-            waitKey = false
+            currentWidth = width
+            currentHeight = height
+            timings = LinkedHashMap()
+            waitKey = true
             outputStarted = false
             log("Decoder ready ${width}x$height")
-            startDrain(c)
+            startDrain(c, timings)
         } catch (e: Exception) {
             log("Could not set up the decoder: ${e.javaClass.simpleName} ${e.message}")
-            releaseCodec()
+            if (codec != null) releaseCodec() else try {
+                candidate?.release()
+            } catch (_: Exception) {}
         }
     }
 
-    private fun startDrain(c: MediaCodec) {
+    private fun startDrain(c: MediaCodec, submitted: LinkedHashMap<Long, Timing>) {
         thread(name = "mirror-drain", isDaemon = true) {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
             val info = MediaCodec.BufferInfo()
-            // If the decoder falls behind and two frames are ready at once, the older one is not drawn, only the newest:
-            // the picture catches up instead of replaying the remaining frames one by one to keep the delay.
             var pending = -1
-            var latSumNs = 0L
-            var latMaxNs = 0L
+            var pendingTiming: Timing? = null
+            var queueSum = 0L
+            var decodeSum = 0L
+            var samples = 0
             var outCount = 0
-            var outSkipped = 0
             while (codec === c) {
                 try {
                     val i = c.dequeueOutputBuffer(info, if (pending >= 0) 0L else 10_000L)
+                    if (codec !== c) break
                     when {
                         i >= 0 -> {
                             if (pending >= 0) {
                                 c.releaseOutputBuffer(pending, false)
-                                outSkipped++
+                                stats.outputSkipped.incrementAndGet()
                             }
                             pending = i
-                            outputStarted = true
-                            val arrived = inputNs[((info.presentationTimeUs / 16_667L) % 256).toInt()]
-                            if (arrived != 0L) {
-                                val lat = System.nanoTime() - arrived
-                                latSumNs += lat
-                                if (lat > latMaxNs) latMaxNs = lat
+                            if (codec === c) outputStarted = true
+                            val t = synchronized(submitted) { submitted.remove(info.presentationTimeUs) }
+                            pendingTiming = t
+                            stats.decoded.incrementAndGet()
+                            if (t != null) {
+                                val queueNs = t.submittedNs - t.arrivedNs
+                                val decodeNs = System.nanoTime() - t.submittedNs
+                                stats.queueMs = queueNs / 1_000_000
+                                stats.decodeMs = decodeNs / 1_000_000
+                                queueSum += queueNs
+                                decodeSum += decodeNs
+                                samples++
                             }
                             outCount++
                             if (outCount % 300 == 0) {
+                                val divisor = maxOf(1, samples).toLong() * 1_000_000L
                                 log(
-                                    "Decoder latency: avg ${latSumNs / 300 / 1_000_000} ms, " +
-                                        "max ${latMaxNs / 1_000_000} ms | skipped at output: $outSkipped, " +
-                                        "dropped at input (total): $dropped"
+                                    "Video pipeline: arrival->codec avg ${queueSum / divisor} ms, " +
+                                        "codec->output avg ${decodeSum / divisor} ms ($samples samples), " +
+                                        "queue ${stats.queueFrames} frames / ${stats.queueBytes / 1024} KiB, " +
+                                        "input drops ${stats.dropped}, output skips ${stats.outputSkipped.get()}"
                                 )
-                                latSumNs = 0L; latMaxNs = 0L; outSkipped = 0
+                                queueSum = 0L; decodeSum = 0L; samples = 0
                             }
                         }
                         i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> reportSize(c.outputFormat)
                         i == MediaCodec.INFO_TRY_AGAIN_LATER -> if (pending >= 0) {
-                            c.releaseOutputBuffer(pending, true) // draw immediately
+                            c.releaseOutputBuffer(pending, true) // preserve immediate/low-latency output policy
+                            stats.surfaceSubmitted.incrementAndGet()
+                            pendingTiming?.let { stats.surfaceMs = (System.nanoTime() - it.arrivedNs) / 1_000_000 }
                             pending = -1
+                            pendingTiming = null
                         }
                     }
                 } catch (e: Exception) {
-                    break // codec was closed
+                    if (codec === c) log("Decoder output error: ${e.javaClass.simpleName} ${e.message}")
+                    break
                 }
             }
         }
@@ -171,85 +208,101 @@ class MirrorDecoder(
     }
 
     /**
-     * Passes a frame in Annex-B format to the decoder in order (according to the delay setting).
-     * [idr]: whether the frame is a key frame. If a backlog builds up, old frames are dropped so the delay does not grow:
-     *  - when a key frame arrives (with no offset delay), the waiting frames before it are unnecessary and references stay intact;
-     *  - if the backlog exceeds the limit, the queue is emptied and P frames are not waited for until the next key frame.
+     * Takes ownership of the pooled Annex-B data on every path. Never discard an
+     * arbitrary delta frame and continue decoding its dependents: resume at an IDR.
      */
-    fun feed(data: ByteArray, len: Int, idr: Boolean, targetNs: Long) {
-        if (released) return
-        if (waitKey) {
-            if (!idr) return
-            waitKey = false
-        }
-        val backlog = if (outputStarted) queue.size else 0
-        val cap = MAX_BACKLOG + (SyncSettings.videoDelayMs + SyncSettings.effectiveJitterMs) / 8
-        // "Behind": the oldest frame in the queue is more than 50 ms past its draw time (frames waiting inside the buffer do not count as behind).
-        val behind = backlog >= 2 && queue.peek()?.let {
-            System.nanoTime() - it.baseNs - SyncSettings.videoDelayMs * 1_000_000L > 50_000_000L
-        } == true
-        if (idr) {
-            if ((SyncSettings.videoDelayMs == 0 && behind) || backlog > cap) {
-                queue.clear()
-                skipped += backlog
-                log("Backlog cleared: $backlog frames skipped (total $skipped)")
-            }
-        } else if (backlog > cap) {
-            queue.clear()
-            skipped += backlog
-            waitKey = true
-            log("Decoder could not keep up: $backlog frames dropped, waiting for a key frame")
-            return
-        }
-        queue.add(Frame(data, len, System.nanoTime(), targetNs))
-    }
-
-    /**
-     * Gives the frame to the decoder. At startup the decoder may hold the first frames and not provide an input buffer
-     * (it waits for frame reordering, ~0.6 s): dropping the frame would break references, so it waits at most 1 s.
-     * The lock is released between attempts so that release()/configure() are not blocked.
-     */
-    private fun feedNow(data: ByteArray, len: Int, arrivedNs: Long) {
-        val deadline = System.nanoTime() + 1_000_000_000L
-        while (!released) {
-            if (tryFeed(data, len, arrivedNs)) return
-            if (System.nanoTime() > deadline) {
-                dropped++
-                MirrorStats.dropped = dropped.toLong()
-                log("Frame dropped (total $dropped)")
+    @Synchronized
+    internal fun feed(data: ByteArray, len: Int, idr: Boolean, targetNs: Long, arrivedNs: Long, ptsUs: Long) {
+        var enqueued = false
+        try {
+            if (released || codec == null || (waitKey && !idr)) {
+                stats.dropped++
                 return
             }
+            val cap = if (outputStarted) {
+                MAX_BACKLOG + (SyncSettings.videoDelayMs + SyncSettings.effectiveJitterMs) / 8
+            } else MirrorPipeline.MAX_QUEUE_FRAMES
+            val behind = outputStarted && queue.size() >= 2 && queue.peek()?.let {
+                System.nanoTime() - it.baseNs() - SyncSettings.videoDelayMs * 1_000_000L > 50_000_000L
+            } == true
+            if (idr && SyncSettings.videoDelayMs == 0 && behind) discardBacklog()
+            enqueued = queue.offer(MirrorPipeline.Frame(data, len, arrivedNs, targetNs, ptsUs, generation), cap)
+            if (!enqueued) {
+                discardBacklog()
+                log("Video backlog limit reached; resuming at next IDR")
+                if (idr) {
+                    enqueued = queue.offer(MirrorPipeline.Frame(data, len, arrivedNs, targetNs, ptsUs, generation), cap)
+                }
+            }
+            if (enqueued) waitKey = false else stats.dropped++
+            updateQueueStats()
+        } finally {
+            if (!enqueued) pool.recycle(data)
         }
     }
 
-    /** true: the frame was handled (or must be ignored); false: no input buffer yet, try again. */
+    private fun feedNow(f: MirrorPipeline.Frame) {
+        val deadline = System.nanoTime() + 1_000_000_000L
+        while (true) {
+            if (tryFeed(f)) return
+            if (System.nanoTime() > deadline) {
+                synchronized(this) {
+                    stats.dropped++
+                    if (!released && f.generation == generation) {
+                        discardBacklog()
+                        log("Decoder input timed out; waiting for an IDR")
+                    }
+                }
+                return
+            }
+            // Let configuration, release and producers acquire the decoder lock.
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L)
+        }
+    }
+
+    /** true: consumed or discarded; false: no input buffer yet, retry. */
     @Synchronized
-    private fun tryFeed(data: ByteArray, len: Int, arrivedNs: Long): Boolean {
-        val c = codec ?: return true
+    private fun tryFeed(f: MirrorPipeline.Frame): Boolean {
+        val c = codec
+        if (released || f.generation != generation || c == null) {
+            stats.dropped++
+            return true
+        }
         try {
-            val idx = c.dequeueInputBuffer(20_000)
+            val idx = c.dequeueInputBuffer(5_000)
             if (idx < 0) return false
-            val buf = c.getInputBuffer(idx) ?: return true
-            buf.clear()
-            if (len > buf.capacity()) {
-                log("Frame too large: $len")
-                c.queueInputBuffer(idx, 0, 0, ptsUs, 0)
+            val buf = c.getInputBuffer(idx)
+            if (buf == null || f.len > buf.capacity()) {
+                log("Decoder input buffer unavailable or too small: ${f.len}")
+                c.queueInputBuffer(idx, 0, 0, f.ptsUs, 0)
+                stats.dropped++
+                discardBacklog()
                 return true
             }
-            buf.put(data, 0, len)
-            ptsUs += 16_667L
-            inputNs[((ptsUs / 16_667L) % 256).toInt()] = arrivedNs
-            c.queueInputBuffer(idx, 0, len, ptsUs, 0)
+            buf.clear()
+            buf.put(f.data, 0, f.len)
+            synchronized(timings) {
+                timings[f.ptsUs] = Timing(f.arrivedNs, System.nanoTime())
+                if (timings.size > 256) timings.remove(timings.keys.first())
+            }
+            c.queueInputBuffer(idx, 0, f.len, f.ptsUs, 0)
         } catch (e: Exception) {
-            log("Decoder error: ${e.javaClass.simpleName} ${e.message}")
+            synchronized(timings) { timings.remove(f.ptsUs) }
+            stats.dropped++
+            discardBacklog()
+            log("Decoder error: ${e.javaClass.simpleName} ${e.message}; waiting for an IDR")
         }
         return true
     }
 
     @Synchronized
     fun release() {
+        if (released) return
         released = true
-        queue.clear()
+        generation++
+        stats.dropped += queue.close(pool).toLong()
+        updateQueueStats()
+        pool.close()
         releaseCodec()
         currentSps = null
         currentPps = null

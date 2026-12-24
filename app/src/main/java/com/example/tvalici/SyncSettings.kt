@@ -43,16 +43,20 @@ object SyncSettings {
     val audioDelayMs: Int get() = maxOf(-offsetMs, 0) + activeJitterMs
 }
 
-/** Mirroring statistics (for the "Statistics" panel in the TV menu). */
+/** Per-connection counters: late callbacks from an old decoder cannot affect a new session. */
 object MirrorStats {
-    @Volatile
-    var frames = 0L
-
-    @Volatile
-    var dropped = 0L
-
-    fun reset() {
-        frames = 0L
-        dropped = 0L
+    class Session {
+        @Volatile var frames = 0L
+        @Volatile var dropped = 0L
+        val decoded = java.util.concurrent.atomic.AtomicLong()
+        val outputSkipped = java.util.concurrent.atomic.AtomicLong()
+        val surfaceSubmitted = java.util.concurrent.atomic.AtomicLong()
+        @Volatile var queueFrames = 0
+        @Volatile var queueBytes = 0
+        @Volatile var queueMs = -1L
+        @Volatile var decodeMs = -1L
+        @Volatile var surfaceMs = -1L
     }
+
+    @Volatile var current = Session()
 }
