@@ -1,5 +1,7 @@
 package com.example.tvalici;
 
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
@@ -10,6 +12,11 @@ import java.util.concurrent.locks.ReentrantLock;
 /** Android-independent components of the AirPlay video input pipeline. */
 final class MirrorPipeline {
     private MirrorPipeline() {}
+
+    static void readPayload(DataInputStream input, byte[] payload, int size) throws IOException {
+        // Pooled capacity may extend well into subsequent packets.
+        input.readFully(payload, 0, size);
+    }
 
     static final int MAX_PACKET_BYTES = 16 * 1024 * 1024;
     static final int MAX_QUEUE_BYTES = 32 * 1024 * 1024;

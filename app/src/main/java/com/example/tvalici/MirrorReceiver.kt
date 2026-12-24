@@ -134,7 +134,7 @@ class MirrorReceiver(
             val payload = if (pooled) decoder.acquireFrameBuffer(size) else ByteArray(size)
             var transferred = false
             try {
-                if (size > 0) input.readFully(payload)
+                MirrorPipeline.readPayload(input, payload, size)
                 val arrivedNs = System.nanoTime()
 
                 packets++

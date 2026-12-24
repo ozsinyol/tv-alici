@@ -1,5 +1,8 @@
 package com.example.tvalici;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -15,6 +18,24 @@ public final class MirrorPipelineTest {
     }
     private static MirrorPipeline.Frame frame(byte[] data, long generation) {
         return new MirrorPipeline.Frame(data, data.length, 100, 200, 300, generation);
+    }
+
+    private static void packetBoundaries() throws IOException {
+        MirrorPipeline.BufferPool pool = new MirrorPipeline.BufferPool();
+        for (int size : new int[] {43503, 79188, 118308, 42897, 65536, 0}) {
+            byte[] wire = new byte[size + 128 + 37];
+            wire[size] = 37;
+            wire[size + 4] = 1;
+            DataInputStream input = new DataInputStream(new ByteArrayInputStream(wire));
+            byte[] payload = pool.acquire(size);
+            MirrorPipeline.readPayload(input, payload, size);
+            byte[] header = new byte[128];
+            input.readFully(header);
+            check(header[0] == 37 && header[4] == 1 && input.available() == 37,
+                    "next packet intact after " + size + " bytes");
+            pool.recycle(payload);
+        }
+        pool.close();
     }
 
     private static void clocks() {
@@ -129,6 +150,7 @@ public final class MirrorPipelineTest {
     }
 
     public static void main(String[] args) throws Exception {
+        packetBoundaries();
         clocks();
         poolAndQueue();
         producerConsumer();
