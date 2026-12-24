@@ -63,4 +63,8 @@
     <string name="menu_forget_all">Quitar todos</string>
     <string name="menu_back">Atrás</string>
     <string name="menu_none">Sin dispositivos de confianza</string>
+    <string name="menu_ipv4">AirPlay solo IPv4</string>
+    <string name="menu_wifi_lock">Bloqueo Wi-Fi</string>
+    <string name="reconnect_airplay">Vuelve a conectar AirPlay para aplicar el cambio.</string>
+    <string name="no_ipv4">Sin dirección IPv4. Desactiva el modo solo IPv4 para usar IPv6.</string>
 </resources>

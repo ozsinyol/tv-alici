@@ -27,13 +27,14 @@ class MirrorReceiver(
     streamConnectionId: Long,
     private val decoder: MirrorDecoder,
     private val log: (String) -> Unit,
+    bindAddress: java.net.InetAddress?,
     private val onEnded: () -> Unit
 ) {
     // The receive buffer must be set BEFORE bind so that the accepted socket inherits it (so the TCP window
     // does not stay small during Wi-Fi fluctuations and frames do not arrive in bursts and add delay).
     private val serverSocket = ServerSocket().apply {
         receiveBufferSize = 1 shl 20
-        bind(InetSocketAddress(0))
+        bind(InetSocketAddress(bindAddress, 0))
     }
     val port: Int get() = serverSocket.localPort
 

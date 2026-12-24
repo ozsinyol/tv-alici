@@ -15,7 +15,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.DatagramSocket
-import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -83,10 +82,9 @@ class AirPlayServer(
     private val gate: ApprovalGate,
     private val onLog: (String) -> Unit
 ) {
-    @Volatile
-    private var running = false
-    @Volatile
-    private var serverSocket: ServerSocket? = null
+    private val listener = AirPlayListener(port, ::log) { socket, ipv4Only ->
+        thread(name = "airplay-conn", isDaemon = true) { handle(socket, ipv4Only) }
+    }
 
     // Even before authentication a request body may allocate this much memory; an oversized request closes the connection.
     private val maxBody = 32 * 1024 * 1024
@@ -120,6 +118,7 @@ class AirPlayServer(
         var aesIv: ByteArray? = null // eiv from SETUP 1 (the audio AES-CBC IV)
         var ntp: NtpClient? = null
         var announced = false // deviceConnected was announced
+        var ipv4Only = false
         var mirror: MirrorReceiver? = null
         var audio: AudioReceiver? = null
         var volumeDb = 0f
@@ -152,31 +151,11 @@ class AirPlayServer(
         }
     }
 
-    fun start() {
-        running = true
-        thread(name = "airplay-accept", isDaemon = true) {
-            try {
-                val ss = ServerSocket(port)
-                serverSocket = ss
-                log("AirPlay server :$port")
-                while (running) {
-                    val socket = ss.accept()
-                    thread(name = "airplay-conn", isDaemon = true) { handle(socket) }
-                }
-            } catch (e: Exception) {
-                if (running) log("Server error: ${e.message}")
-            }
-        }
-    }
+    fun listen(ipv4Only: Boolean, address: String?) = listener.bind(ipv4Only, address)
 
     fun stop() {
-        running = false
+        listener.stop()
         eventExecutor.shutdownNow()
-        try {
-            serverSocket?.close()
-        } catch (e: Exception) {
-            // errors while closing are unimportant
-        }
         stopAllMirrors()
         synchronized(photoCache) { photoCache.clear() }
     }
@@ -222,10 +201,10 @@ class AirPlayServer(
         onLog(msg)
     }
 
-    private fun handle(socket: Socket) {
+    private fun handle(socket: Socket, ipv4Only: Boolean) {
         log("Connection: ${socket.inetAddress.hostAddress}")
         socket.enableAirPlayKeepAlive("Control", ::log)
-        val session = Session(socket)
+        val session = Session(socket).also { it.ipv4Only = ipv4Only }
         val connectedNs = System.nanoTime()
         var lastRequestNs = 0L
         var lastFeedbackNs = 0L
@@ -703,7 +682,8 @@ class AirPlayServer(
                             { w, h -> events.mirrorSize(w, h) },
                             { m -> log(m) }
                         )
-                        val receiver = MirrorReceiver(aes, id, decoder, { m -> log(m) }) {
+                        val receiver = MirrorReceiver(aes, id, decoder, { m -> log(m) },
+                            if (s.ipv4Only) s.socket.localAddress else null) {
                             events.mirrorStopped()
                         }
                         receiver.start()

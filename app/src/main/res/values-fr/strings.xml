@@ -63,4 +63,8 @@
     <string name="menu_forget_all">Tout retirer</string>
     <string name="menu_back">Retour</string>
     <string name="menu_none">Aucun appareil de confiance</string>
+    <string name="menu_ipv4">AirPlay en IPv4 uniquement</string>
+    <string name="menu_wifi_lock">Verrou Wi-Fi</string>
+    <string name="reconnect_airplay">Reconnectez AirPlay pour appliquer le réglage.</string>
+    <string name="no_ipv4">Aucune adresse IPv4. Désactivez le mode IPv4 uniquement pour utiliser IPv6.</string>
 </resources>

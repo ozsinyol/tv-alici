@@ -63,4 +63,8 @@
     <string name="menu_forget_all">Удалить все</string>
     <string name="menu_back">Назад</string>
     <string name="menu_none">Нет доверенных устройств</string>
+    <string name="menu_ipv4">AirPlay только по IPv4</string>
+    <string name="menu_wifi_lock">Блокировка Wi-Fi</string>
+    <string name="reconnect_airplay">Переподключите AirPlay для применения настроек.</string>
+    <string name="no_ipv4">Нет адреса IPv4. Для IPv6 отключите режим «Только IPv4».</string>
 </resources>

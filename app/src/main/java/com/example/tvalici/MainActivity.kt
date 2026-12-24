@@ -62,6 +62,8 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     private var server: VideoServer? = null
     private lateinit var overlayView: LinearLayout
 
+    private var ipv4Only = false
+    private var streamWifiEnabled = true
     private var airplayServer: AirPlayServer? = null
     private var airplayAdvertiser: AirPlayAdvertiser? = null
 
@@ -183,6 +185,11 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             .getInt("syncOffsetMs", 0).coerceIn(-SyncSettings.MAX_MS, SyncSettings.MAX_MS)
         SyncSettings.jitterBufferMs = getSharedPreferences("airplay", Context.MODE_PRIVATE)
             .getInt("jitterBufferMs", SyncSettings.AUTO).coerceIn(SyncSettings.AUTO, SyncSettings.MAX_JITTER_MS)
+
+        val networkPrefs = getSharedPreferences("airplay", Context.MODE_PRIVATE)
+        ipv4Only = networkPrefs.getBoolean("ipv4Only", false)
+        streamWifiEnabled = networkPrefs.getBoolean("streamWifiEnabled", true)
+        appendLog("Network settings IPv4 only=$ipv4Only, Wi-Fi lock=$streamWifiEnabled")
 
         val playerView = PlayerView(this)
         // Video AirPlay (/play): start earlier and resume sooner after a stall than the default 2.5 s / 5 s.
@@ -366,7 +373,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         try {
             val airplayInfo = AirPlayInfo.load(this, serverName()).also { airplayInfoRef = it }
             airplayServer = AirPlayServer(airplayPort, airplayInfo, mirrorEvents, this, approvals) { msg -> appendLog(msg) }
-                .also { it.start() }
+                .also { it.listen(ipv4Only, lanChanges.ipv4) }
             airplayAdvertiser = AirPlayAdvertiser(this, airplayInfo, airplayPort) { msg -> appendLog(msg) }
                 .also { it.start() }
         } catch (e: Exception) {
@@ -517,7 +524,9 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                 }
                 // Upper bound so the battery is not drained if forgotten. After 6 hours the lock is released automatically; if streaming continues, it is re-acquired at the next audio/mirroring state change.
                 if (wakeLock?.isHeld != true) wakeLock?.acquire(6 * 60 * 60 * 1000L)
-                if (wifiLock?.isHeld != true) acquireStreamWifi()
+                if (streamWifiEnabled) {
+                    if (wifiLock?.isHeld != true) acquireStreamWifi()
+                } else if (wifiLock?.isHeld == true) wifiLock?.release()
             } else {
                 if (wakeLock?.isHeld == true) wakeLock?.release()
                 if (wifiLock?.isHeld == true) wifiLock?.release()
@@ -916,6 +925,24 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         return list
     }
 
+    private fun toggleIpv4() {
+        ipv4Only = !ipv4Only
+        getSharedPreferences("airplay", Context.MODE_PRIVATE).edit().putBoolean("ipv4Only", ipv4Only).apply()
+        appendLog("IPv4 only=$ipv4Only for new connections")
+        airplayServer?.listen(ipv4Only, lanChanges.ipv4)
+        airplayAdvertiser?.restart()
+        Toast.makeText(this, if (ipv4Only && lanChanges.ipv4 == null) R.string.no_ipv4
+            else R.string.reconnect_airplay, Toast.LENGTH_LONG).show()
+    }
+
+    private fun toggleStreamWifi() {
+        streamWifiEnabled = !streamWifiEnabled
+        getSharedPreferences("airplay", Context.MODE_PRIVATE).edit()
+            .putBoolean("streamWifiEnabled", streamWifiEnabled).apply()
+        syncStreamLocks()
+        appendLog("Wi-Fi lock enabled=$streamWifiEnabled, held=${wifiLock?.isHeld == true}")
+    }
+
     private fun menuItems(): List<MenuItem> {
         if (menuTrusted) return trustedItems()
         val step = SyncSettings.STEP_MS
@@ -956,6 +983,8 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             { getString(if (mirrorFill) R.string.fit_fill else R.string.fit_contain) },
             { toggleFill() }, { toggleFill() }
         )
+        list += MenuItem(R.string.menu_ipv4, { onOff(ipv4Only) }, ::toggleIpv4, ::toggleIpv4)
+        list += MenuItem(R.string.menu_wifi_lock, { onOff(streamWifiEnabled) }, ::toggleStreamWifi, ::toggleStreamWifi)
         list += MenuItem(R.string.menu_clock, { onOff(clockOn) }, { toggleClock() }, { toggleClock() })
         list += MenuItem(
             R.string.menu_stats,
@@ -1663,7 +1692,15 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
 
     private fun updateLan(network: Network, addresses: Set<String>) {
         mainHandler.post {
-            if (!isDestroyed && lanChanges.update(network.toString(), addresses)) {
+            if (isDestroyed) return@post
+            val before = lanChanges.ipv4
+            val changed = lanChanges.update(network.toString(), addresses)
+            if (changed || before != lanChanges.ipv4) {
+                appendLog("LAN IPv4 $before -> ${lanChanges.ipv4}, mirror=$mirrorActive, " +
+                    "Wi-Fi lock held=${wifiLock?.isHeld == true}")
+            }
+            if (ipv4Only) airplayServer?.listen(true, lanChanges.ipv4)
+            if (changed) {
                 mainHandler.removeCallbacks(refreshDiscovery)
                 mainHandler.postDelayed(refreshDiscovery, 1000)
             }
@@ -1688,7 +1725,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                 updateLan(network, addresses.filterNot { it.isLoopbackAddress || it.isAnyLocalAddress }
                     .mapNotNull { it.hostAddress }.toSet())
                 appendLog("Network $network: ${lp.interfaceName}, " +
-                    "IPv4=${addresses.count { it is java.net.Inet4Address }}, " +
+                    "IPv4=${addresses.filterIsInstance<Inet4Address>().map { it.hostAddress }}, " +
                     "IPv6=${addresses.count { it is java.net.Inet6Address }}")
                 refreshAddress()
             }

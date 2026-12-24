@@ -63,4 +63,8 @@
     <string name="menu_forget_all">إزالة الكل</string>
     <string name="menu_back">رجوع</string>
     <string name="menu_none">لا توجد أجهزة موثوقة</string>
+    <string name="menu_ipv4">AirPlay عبر IPv4 فقط</string>
+    <string name="menu_wifi_lock">قفل Wi-Fi</string>
+    <string name="reconnect_airplay">أعد توصيل AirPlay لتطبيق الإعداد.</string>
+    <string name="no_ipv4">لا يوجد عنوان IPv4. أوقف وضع IPv4 فقط لاستخدام IPv6.</string>
 </resources>

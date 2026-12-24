@@ -63,4 +63,8 @@
     <string name="menu_forget_all">Hepsini sil</string>
     <string name="menu_back">Geri</string>
     <string name="menu_none">Güvenilen cihaz yok</string>
+    <string name="menu_ipv4">AirPlay yalnızca IPv4</string>
+    <string name="menu_wifi_lock">Wi-Fi kilidi</string>
+    <string name="reconnect_airplay">Ayarı uygulamak için AirPlay’i yeniden bağlayın.</string>
+    <string name="no_ipv4">IPv4 adresi yok. IPv6 için yalnızca IPv4 ayarını kapatın.</string>
 </resources>

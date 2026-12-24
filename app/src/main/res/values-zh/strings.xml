@@ -63,4 +63,8 @@
     <string name="menu_forget_all">全部移除</string>
     <string name="menu_back">返回</string>
     <string name="menu_none">没有受信任的设备</string>
+    <string name="menu_ipv4">AirPlay 仅用 IPv4</string>
+    <string name="menu_wifi_lock">Wi-Fi 锁定</string>
+    <string name="reconnect_airplay">重新连接 AirPlay 以应用设置。</string>
+    <string name="no_ipv4">没有 IPv4 地址。请关闭仅用 IPv4 模式以使用 IPv6。</string>
 </resources>

@@ -63,4 +63,8 @@
     <string name="menu_forget_all">すべて削除</string>
     <string name="menu_back">戻る</string>
     <string name="menu_none">信頼済みデバイスはありません</string>
+    <string name="menu_ipv4">AirPlay IPv4 のみ</string>
+    <string name="menu_wifi_lock">Wi-Fi ロック</string>
+    <string name="reconnect_airplay">設定を適用するには AirPlay に再接続してください。</string>
+    <string name="no_ipv4">IPv4 アドレスがありません。IPv6 を使うには IPv4 のみをオフにしてください。</string>
 </resources>

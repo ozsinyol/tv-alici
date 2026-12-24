@@ -63,4 +63,8 @@
     <string name="menu_forget_all">모두 삭제</string>
     <string name="menu_back">뒤로</string>
     <string name="menu_none">신뢰하는 기기 없음</string>
+    <string name="menu_ipv4">AirPlay IPv4 전용</string>
+    <string name="menu_wifi_lock">Wi-Fi 잠금</string>
+    <string name="reconnect_airplay">설정을 적용하려면 AirPlay를 다시 연결하세요.</string>
+    <string name="no_ipv4">IPv4 주소가 없습니다. IPv6를 사용하려면 IPv4 전용을 끄세요.</string>
 </resources>
