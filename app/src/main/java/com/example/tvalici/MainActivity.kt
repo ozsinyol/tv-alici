@@ -1260,6 +1260,8 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         }
     }
     private var lastStatsFrames = 0L
+    private var lastStatsSurface = 0L
+    private var lastStatsSession: MirrorStats.Session? = null
     private var lastStatsAt = 0L
 
     private fun wifiSummary(): String = try {
@@ -1288,19 +1290,34 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        val fps = if (lastStatsAt > 0 && now > lastStatsAt) (MirrorStats.frames - lastStatsFrames) * 1000.0 / (now - lastStatsAt) else 0.0
-        lastStatsFrames = MirrorStats.frames
+        val stats = MirrorStats.current
+        val received = stats.frames
+        val surface = stats.surfaceSubmitted.get()
+        val interval = if (lastStatsSession === stats && lastStatsAt > 0) now - lastStatsAt else 0L
+        val fps = if (interval > 0) (received - lastStatsFrames) * 1000.0 / interval else 0.0
+        val surfaceFps = if (interval > 0) (surface - lastStatsSurface) * 1000.0 / interval else 0.0
+        lastStatsSession = stats
+        lastStatsFrames = received
+        lastStatsSurface = surface
         lastStatsAt = now
         val sb = StringBuilder()
         if (mirrorActive && lastMirrorW > 0) {
             sb.append("Mirror   ${lastMirrorW}x$lastMirrorH  in ${"%.0f".format(java.util.Locale.US, maxOf(0.0, fps))} fps\n")
+            sb.append("Surface  ${"%.0f".format(java.util.Locale.US, maxOf(0.0, surfaceFps))} fps\n")
         } else {
             sb.append("Mirror   -\n")
         }
         sb.append("Buffer   ").append(
             if (SyncSettings.jitterBufferMs == SyncSettings.AUTO) "auto ${SyncSettings.autoJitterMs} ms" else "${SyncSettings.jitterBufferMs} ms"
         ).append('\n')
-        sb.append("In-drops ${MirrorStats.dropped}\n")
+        sb.append("In-drops ${stats.dropped} / out-skips ${stats.outputSkipped.get()}\n")
+        if (mirrorActive) {
+            sb.append("Queue    ${stats.queueFrames} frames / ${stats.queueBytes / 1024} KiB\n")
+            if (stats.queueMs >= 0 && stats.decodeMs >= 0) {
+                sb.append("In/codec ${stats.queueMs} / ${stats.decodeMs} ms\n")
+            }
+            if (stats.surfaceMs >= 0) sb.append("To surf  ${stats.surfaceMs} ms\n")
+        }
         sb.append("A/V sync ${SyncSettings.offsetMs} ms\n")
         sb.append("Wi-Fi    ${wifiSummary()}")
         connectedName?.let { sb.append("\nDevice   ").append(it).append(if (connectedIp.isNotEmpty()) " ($connectedIp)" else "") }
