@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">Wi-Fi ロック</string>
     <string name="reconnect_airplay">設定を適用するには AirPlay に再接続してください。</string>
     <string name="no_ipv4">IPv4 アドレスがありません。IPv6 を使うには IPv4 のみをオフにしてください。</string>
+    <string name="menu_preset">ミラーリングモード</string>
+    <string name="preset_game">ゲーム</string>
+    <string name="preset_balanced">バランス</string>
+    <string name="preset_cinema">シネマ</string>
+    <string name="preset_custom">カスタム</string>
+    <string name="menu_rotation">回転</string>
+    <string name="menu_profile">映像プロファイル</string>
+    <string name="menu_auto_sync">自動同期</string>
+    <string name="stop_mirror_first">アルバムの再生前にAirPlayを停止してください。</string>
 </resources>

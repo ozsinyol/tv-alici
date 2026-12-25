@@ -1,5 +1,7 @@
 package com.example.tvalici
 
+import android.view.View
+import java.io.File
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -78,9 +80,14 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         override fun mirrorSurface(): Surface? = this@MainActivity.mirrorSurface
 
         override fun mirrorStarted() {
+            reports.begin()
             mirrorActive = true
             logWifi()
             runOnUiThread {
+                albums.cancel()
+                syncTracker.reset()
+                SyncSettings.correctionMs = 0
+                dlnaUri = null
                 mirrorZoom = 1f
                 panX = 0f
                 panY = 0f
@@ -98,6 +105,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         }
 
         override fun mirrorStopped() {
+            reports.end("closed")
             mirrorActive = false
             runOnUiThread {
                 // Because this is in the same queue as mirrorSize, the size of a finished mirroring session cannot be written back.
@@ -113,8 +121,144 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         }
     }
 
-    private val port = 8080
-    private val airplayPort = 7000
+    private val shelf by lazy { MediaShelf(File(filesDir, "albums"), ::validImage) }
+    private val reports by lazy { SessionReports(applicationContext) }
+    private val imageWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private lateinit var albums: ShelfPlayer
+    private lateinit var profile: HardwareProfile
+    private lateinit var movieView: PlayerView
+    private lateinit var defaultBackdrop: android.graphics.drawable.Drawable
+    private val syncTracker = DelayTracker()
+    private var lastSampleFrames = 0L
+
+    private fun beginAlbum(list: List<ShelfItem>, delay: Int) {
+        if (isDestroyed || list.isEmpty()) return
+        if (mirrorActive || audioStreaming) {
+            Toast.makeText(this, R.string.stop_mirror_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (airplayVideoActive) endAirplayVideo()
+        clearQueue()
+        currentUpload = null
+        playingUrl = null
+        dlnaUri = null
+        mirrorView.layoutParams = FrameLayout.LayoutParams(1, 1, Gravity.CENTER)
+        overlayView.visibility = View.GONE
+        reports.add("Album", "Items: ${list.size}")
+        albums.begin(list, delay)
+    }
+
+    private fun setBackdrop(source: File?, reset: Boolean = false) {
+        imageWorker.execute {
+            val file = File(filesDir, "wallpaper")
+            val temp = File(filesDir, "wallpaper.part")
+            try {
+                if (reset) file.delete()
+                if (source != null) source.copyTo(temp, overwrite = true)
+                val chosen = if (source == null) file else temp
+                val image = if (chosen.exists()) requireNotNull(sampledImage(chosen)) else null
+                if (source != null) check(temp.renameTo(file))
+                mainHandler.post {
+                    if (!isDestroyed) {
+                        overlayView.background = if (image == null) defaultBackdrop else
+                            android.graphics.drawable.BitmapDrawable(resources, image).apply { gravity = Gravity.FILL }
+                    }
+                }
+            } catch (_: Exception) {
+                appendLog("Playback error: wallpaper")
+            } finally { temp.delete() }
+        }
+    }
+
+    private fun adjustRotation(degrees: Int) {
+        if (degrees !in listOf(0, 90, 180, 270)) return
+        SyncSettings.rotation = degrees
+        getSharedPreferences("airplay", MODE_PRIVATE).edit().putInt("rotation", degrees).apply()
+        layoutMedia()
+        if (mirrorActive) Toast.makeText(this, R.string.reconnect_airplay, Toast.LENGTH_LONG).show()
+    }
+
+    private fun layoutMedia() {
+        val swap = SyncSettings.rotation % 180 != 0
+        for (view in listOf(movieView, photoView)) {
+            view.rotation = SyncSettings.rotation.toFloat()
+            view.layoutParams = FrameLayout.LayoutParams(
+                if (swap) rootLayout.height else MATCH_PARENT,
+                if (swap) rootLayout.width else MATCH_PARENT, Gravity.CENTER)
+        }
+    }
+
+    private fun setProfile(mode: String) {
+        profile.select(mode)
+        appendLog("Display request: ${profile.mode} · ${profile.limit}")
+        if (mirrorActive) Toast.makeText(this, R.string.reconnect_airplay, Toast.LENGTH_LONG).show()
+    }
+
+    private fun cycleProfile(dir: Int) {
+        val options = profile.options
+        setProfile(options[(options.indexOf(profile.mode) + options.size + dir) % options.size])
+    }
+
+    private fun toggleAutoSync() {
+        SyncSettings.autoSync = !SyncSettings.autoSync
+        getSharedPreferences("airplay", MODE_PRIVATE).edit().putBoolean("autoSync", SyncSettings.autoSync).apply()
+        syncTracker.reset()
+        SyncSettings.correctionMs = 0
+    }
+
+    private fun sampleSession() {
+        if (!mirrorActive) return
+        reports.sample(outputFps, lastMirrorW, lastMirrorH)
+        if (!SyncSettings.autoSync) return
+        val stats = MirrorStats.current
+        val fresh = stats.frames != lastSampleFrames && System.nanoTime() - SyncSettings.audioAtNs in 0..500_000_000L
+        lastSampleFrames = stats.frames
+        if (!fresh) {
+            syncTracker.reset()
+            return
+        }
+        val before = SyncSettings.correctionMs
+        SyncSettings.correctionMs = syncTracker.sample(SyncSettings.audioPathMs, stats.surfaceMs, SyncSettings.offsetMs, before)
+        if (before != SyncSettings.correctionMs) appendLog("Local A/V correction ${SyncSettings.correctionMs} ms")
+    }
+
+    private fun remoteSetting(key: String, value: String) {
+        val enabled = value == "1"
+        when (key) {
+            "clock" -> if (clockOn != enabled) toggleClock()
+            "fill" -> if (mirrorFill != enabled) toggleFill()
+            "stats" -> { statsOn = enabled; updateStats() }
+            "wifi" -> if (streamWifiEnabled != enabled) toggleStreamWifi()
+            "ipv4" -> if (ipv4Only != enabled) toggleIpv4()
+            "dlna" -> if (dlnaEnabled != enabled) toggleDlna()
+            "boot" -> if (autostartOn() != enabled) toggleAutostart()
+            "autosync" -> if (SyncSettings.autoSync != enabled) toggleAutoSync()
+            "sleep" -> sleepOptions.indexOf(value.toIntOrNull() ?: -1).takeIf { it >= 0 }?.let { setSleep(it) }
+            "rotate" -> value.toIntOrNull()?.let { adjustRotation(it) }
+            "profile" -> setProfile(value)
+            "buffer" -> value.toIntOrNull()?.let { if (it == -1) setBufferAuto() else setBuffer(it) }
+            "offset" -> value.toIntOrNull()?.let { setSyncOffset(it) }
+            "check" -> if (!preview) updater.check(manual = true)
+            "resetwall" -> setBackdrop(null, true)
+        }
+        if (menuOpen) renderMenu()
+        statusJson = buildStatus()
+    }
+
+    private fun settingsJson() = org.json.JSONObject()
+        .put("clock", clockOn).put("fill", mirrorFill).put("stats", statsOn)
+        .put("wifi", streamWifiEnabled).put("ipv4", ipv4Only).put("dlna", dlnaEnabled)
+        .put("boot", autostartOn()).put("autosync", SyncSettings.autoSync)
+        .put("sleep", sleepOptions[sleepIndex]).put("rotate", SyncSettings.rotation)
+        .put("profile", profile.mode).put("profiles", org.json.JSONArray(profile.options))
+        .put("device", profile.device).put("limit", profile.limit.toString()).put("preview", preview)
+        .put("offset", SyncSettings.offsetMs).put("correction", SyncSettings.correctionMs)
+        .put("buffer", SyncSettings.jitterBufferMs).put("version", BuildConfig.VERSION_CODE)
+
+
+    private val preview = BuildConfig.APPLICATION_ID.endsWith(".preview")
+    private val port = if (preview) 8081 else 8080
+    private val airplayPort = if (preview) 7001 else 7000
 
     private val updater: Updater by lazy { Updater(this) }
 
@@ -187,11 +331,20 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             .getInt("jitterBufferMs", SyncSettings.AUTO).coerceIn(SyncSettings.AUTO, SyncSettings.MAX_JITTER_MS)
 
         val networkPrefs = getSharedPreferences("airplay", Context.MODE_PRIVATE)
+        dlnaEnabled = networkPrefs.getBoolean("dlna", false)
         ipv4Only = networkPrefs.getBoolean("ipv4Only", false)
         streamWifiEnabled = networkPrefs.getBoolean("streamWifiEnabled", true)
         appendLog("Network settings IPv4 only=$ipv4Only, Wi-Fi lock=$streamWifiEnabled")
 
-        val playerView = PlayerView(this)
+        SyncSettings.autoSync = networkPrefs.getBoolean("autoSync", false)
+        SyncSettings.rotation = networkPrefs.getInt("rotation", 0)
+        SyncSettings.correctionMs = 0
+        @Suppress("DEPRECATION")
+        val displayMode = windowManager.defaultDisplay.mode
+        profile = HardwareProfile(applicationContext, displayMode.refreshRate, maxOf(displayMode.physicalWidth, displayMode.physicalHeight))
+        appendLog("Device ${profile.device}, request ${profile.limit}")
+        val playerView = layoutInflater.inflate(R.layout.receiver_video, null) as PlayerView
+        movieView = playerView
         // Video AirPlay (/play): start earlier and resume sooner after a stall than the default 2.5 s / 5 s.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 50_000, 1_000, 2_500)
@@ -200,12 +353,14 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             playerView.player = p
             p.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
+                    if (this@MainActivity::albums.isInitialized && albums.active) { albums.failed(); return }
                     appendLog("Playback error: ${error.errorCodeName}")
                     overlayView.visibility = android.view.View.VISIBLE
                     if (airplayVideoActive) endAirplayVideo()
                 }
 
                 override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && this@MainActivity::albums.isInitialized && albums.active) { albums.step(1); return }
                     if (state == Player.STATE_ENDED && !airplayVideoActive && uploadQueue.isNotEmpty()) {
                         playNext()
                         return
@@ -247,10 +402,11 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         qrView = qr
         val label = TextView(this).apply {
             text = baseLabelText()
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 16f
+            setTextColor(Color.rgb(213, 230, 245))
             gravity = Gravity.CENTER
-            setPadding(0, 32, 0, 0)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(8), 0, 0)
         }
         clockTime = TextView(this).apply {
             textSize = 56f
@@ -282,22 +438,57 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         infoLabel = label
         baseLabel = label.text.toString()
         updateAutostartHint()
-        overlayContent = LinearLayout(this).apply {
+        val details = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            addView(clockTime, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(clockDate, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(qr, LinearLayout.LayoutParams(380, 380))
-            addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(connLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(trackArt, LinearLayout.LayoutParams(260, 260).apply { topMargin = 24 })
-            addView(trackText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            for (child in listOf(clockTime, clockDate, label, connLabel)) {
+                addView(child, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            addView(trackArt, LinearLayout.LayoutParams(dp(76), dp(76)).apply { topMargin = dp(8) })
+            trackText.maxLines = 2
+            trackText.ellipsize = android.text.TextUtils.TruncateAt.END
+            addView(trackText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        qr.setPadding(dp(6), dp(6), dp(6), dp(6))
+        qr.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(14).toFloat()
+        }
+        overlayContent = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.rgb(17, 35, 55))
+                setStroke(dp(1), Color.rgb(52, 86, 110))
+            }
+            addView(qr)
+            addView(details)
         }
         overlayView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(10, 59, 72), Color.rgb(6, 16, 33), Color.rgb(12, 23, 44))
+            )
             addView(overlayContent, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, oright, ob ->
+                val w = r - l
+                val h = b - t
+                if (w == oright - ol && h == ob - ot) return@addOnLayoutChangeListener
+                val wide = w > h && w >= dp(540)
+                val inset = minOf(dp(24), minOf(w, h) / 22)
+                val side = minOf(dp(248), if (wide) minOf(h / 2, w / 3) else minOf(w / 2, h / 3))
+                overlayContent.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                overlayContent.setPadding(inset, inset, inset, inset)
+                qr.layoutParams = LinearLayout.LayoutParams(side, side)
+                details.layoutParams = LinearLayout.LayoutParams(
+                    minOf(dp(420), w - inset * 4 - if (wide) side + inset else 0), WRAP_CONTENT
+                ).apply { if (wide) marginStart = inset else topMargin = inset }
+                clockTime.textSize = if (h < dp(560)) 32f else 50f
+                clockDate.textSize = 16f
+                label.textSize = if (w < dp(540)) 14f else 16f
+                stopBounce()
+            }
         }
 
         mirrorView = SurfaceView(this).apply {
@@ -342,8 +533,13 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             addView(menuLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         setContentView(rootLayout)
+        albums = ShelfPlayer(requireNotNull(player), photoView, mainHandler, imageWorker,
+            { overlayView.visibility = View.VISIBLE }, ::appendLog)
+        defaultBackdrop = requireNotNull(overlayView.background)
+        setBackdrop(null)
         // If the screen rotates or the layout changes (the Activity is not recreated because of configChanges), fit the mirror again.
         rootLayout.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (r - l != oldR - oldL || b - t != oldB - oldT) layoutMedia()
             if ((r - l != oldR - oldL || b - t != oldB - oldT) && lastMirrorW > 0 && lastMirrorH > 0) {
                 fitMirror(lastMirrorW, lastMirrorH)
             }
@@ -364,7 +560,10 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                 { file -> acceptApk(file) },
                 approvals,
                 this,
-                { statusJson }
+                { statusJson }, shelf, reports,
+                { list, delay -> runOnUiThread { beginAlbum(list, delay) } },
+                { file -> setBackdrop(file) },
+                assets.open("controls.js").bufferedReader().use { it.readText() }
             ).also { it.start() }
         } catch (e: Exception) {
             appendLog("Web server did not start (port $port): ${e.message}")
@@ -372,7 +571,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
 
         try {
             val airplayInfo = AirPlayInfo.load(this, serverName()).also { airplayInfoRef = it }
-            airplayServer = AirPlayServer(airplayPort, airplayInfo, mirrorEvents, this, approvals) { msg -> appendLog(msg) }
+            airplayServer = AirPlayServer(airplayPort, { profile.limit }, airplayInfo, mirrorEvents, this, approvals) { msg -> appendLog(msg) }
                 .also { it.listen(ipv4Only, lanChanges.ipv4) }
             airplayAdvertiser = AirPlayAdvertiser(this, airplayInfo, airplayPort) { msg -> appendLog(msg) }
                 .also { it.start() }
@@ -384,7 +583,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         mainHandler.post(statusTicker)
         watchNetwork()
         appendLog("Version v${BuildConfig.VERSION_CODE}")
-        updater.check()
+        if (!preview) updater.check()
     }
 
     // ---- VideoEvents (iPhone Photos > AirPlay > video) -------------------------------
@@ -559,6 +758,8 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             mirrorView.layoutParams = FrameLayout.LayoutParams(1, 1, Gravity.CENTER)
             photoView.visibility = android.view.View.GONE
             overlayView.visibility = android.view.View.GONE
+            dlnaUri = null
+            albums.cancel()
             pendingStartSec = startSeconds
             pendingStartFrac = startFraction
             airplayVideoActive = true
@@ -610,9 +811,11 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             return
         }
         runOnUiThread {
+            dlnaUri = null
             player?.stop()
             if (airplayVideoActive) endAirplayVideo(notify = false)
             mirrorView.layoutParams = FrameLayout.LayoutParams(1, 1, Gravity.CENTER)
+            albums.cancel()
             photoView.setImageBitmap(bmp)
             photoView.visibility = android.view.View.VISIBLE
             overlayView.visibility = android.view.View.GONE
@@ -747,6 +950,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     private fun appendLog(msg: String) {
         Log.i("AirPlay", msg)
         LogBuffer.add(msg)
+        reports.log(msg)
     }
 
     /** Opens the permission dialog on the TV when an unknown device tries to connect. */
@@ -847,6 +1051,22 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         getSharedPreferences("airplay", Context.MODE_PRIVATE).edit().putInt("jitterBufferMs", SyncSettings.AUTO).apply()
     }
 
+    private fun changePreset(forward: Boolean) {
+        applyPreset(MirrorPreset.step(forward))
+    }
+
+    private fun applyPreset(preset: MirrorPreset) {
+        if (preset == MirrorPreset.BALANCED) setBufferAuto() else setBuffer(preset.bufferMs)
+        appendLog("Mirroring preset: ${preset.name}, buffer=${SyncSettings.effectiveJitterMs} ms")
+    }
+
+    private fun presetText(): String = getString(when (MirrorPreset.current()) {
+        MirrorPreset.GAME -> R.string.preset_game
+        MirrorPreset.BALANCED -> R.string.preset_balanced
+        MirrorPreset.CINEMA -> R.string.preset_cinema
+        null -> R.string.preset_custom
+    })
+
     private fun bufferText(): String = when {
         SyncSettings.jitterBufferMs == SyncSettings.AUTO -> getString(R.string.buffer_auto, SyncSettings.autoJitterMs.toString())
         SyncSettings.jitterBufferMs == 0 -> getString(R.string.buffer_off)
@@ -925,6 +1145,83 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         return list
     }
 
+    private var dlnaEnabled = false
+    private var renderer: DlnaRenderer? = null
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
+    private var dlnaUri: String? = null
+    @Volatile private var dlnaState = DlnaState()
+    private val restartDlna = Runnable { if (!isDestroyed) startDlna() }
+
+    private fun stopDlna() {
+        mainHandler.removeCallbacks(restartDlna)
+        renderer?.shutdown()
+        renderer = null
+        runCatching { multicast?.release() }
+        multicast = null
+    }
+
+    private fun startDlna() {
+        stopDlna()
+        if (!dlnaEnabled) return
+        val ip = lanChanges.ipv4 ?: return
+        try {
+            val prefs = getSharedPreferences("airplay", Context.MODE_PRIVATE)
+            val uuid = prefs.getString("dlnaId", null) ?: java.util.UUID.randomUUID().toString().also {
+                prefs.edit().putString("dlnaId", it).apply()
+            }
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            multicast = wm?.createMulticastLock("tvalici:dlna")?.apply { acquire() }
+            lateinit var instance: DlnaRenderer
+            instance = DlnaRenderer(ip, serverName(), "uuid:$uuid", approvals::check, { dlnaState },
+                { action, arg ->
+                    mainHandler.post {
+                        if (!isDestroyed && instance === renderer) dlnaCommand(action, arg)
+                    }
+                }, ::appendLog)
+            renderer = instance
+            instance.open()
+        } catch (e: Exception) {
+            stopDlna()
+            appendLog("DLNA startup failed: ${e.message}")
+        }
+    }
+
+    private fun toggleDlna() {
+        dlnaEnabled = !dlnaEnabled
+        getSharedPreferences("airplay", Context.MODE_PRIVATE).edit().putBoolean("dlna", dlnaEnabled).apply()
+        if (!dlnaEnabled) dlnaCommand("Stop", "")
+        startDlna()
+    }
+
+    private fun dlnaCommand(action: String, arg: String) {
+        val p = player ?: return
+        if (airplayVideoActive || mirrorActive || audioStreaming) return
+        if (action == "Play") {
+            if (dlnaUri == arg && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED) {
+                p.play()
+            } else {
+                mirrorView.layoutParams = FrameLayout.LayoutParams(1, 1, Gravity.CENTER)
+                playUrl(arg)
+                reports.add("DLNA", "Play")
+                dlnaUri = arg
+            }
+        } else if (dlnaUri != null) {
+            when (action) {
+                "Pause" -> p.pause()
+                "Seek" -> p.seekTo(arg.toLong() * 1000L)
+                "SetMute" -> getSystemService(AudioManager::class.java).adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC, if (arg == "1") AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
+                "SetVolume" -> control("vol:${arg.toInt() / 100f}")
+                "Stop" -> {
+                    dlnaUri = null
+                    playingUrl = null
+                    p.stop()
+                    overlayView.visibility = android.view.View.VISIBLE
+                }
+            }
+        }
+    }
+
     private fun toggleIpv4() {
         ipv4Only = !ipv4Only
         getSharedPreferences("airplay", Context.MODE_PRIVATE).edit().putBoolean("ipv4Only", ipv4Only).apply()
@@ -965,6 +1262,9 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             { setSyncOffset(0) }
         )
         list += MenuItem(
+            R.string.menu_preset, ::presetText, { changePreset(false) }, { changePreset(true) }
+        )
+        list += MenuItem(
             R.string.menu_buffer,
             { bufferText() },
             { setBuffer(SyncSettings.effectiveJitterMs - step) }, { setBuffer(SyncSettings.effectiveJitterMs + step) },
@@ -983,6 +1283,11 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             { getString(if (mirrorFill) R.string.fit_fill else R.string.fit_contain) },
             { toggleFill() }, { toggleFill() }
         )
+        list += MenuItem(R.string.menu_rotation, { "${SyncSettings.rotation}°" },
+            { adjustRotation((SyncSettings.rotation + 270) % 360) }, { adjustRotation((SyncSettings.rotation + 90) % 360) })
+        list += MenuItem(R.string.menu_profile, { profile.mode }, { cycleProfile(-1) }, { cycleProfile(1) })
+        list += MenuItem(R.string.menu_auto_sync, { onOff(SyncSettings.autoSync) }, ::toggleAutoSync, ::toggleAutoSync)
+        list += MenuItem(R.string.menu_dlna, { onOff(dlnaEnabled) }, ::toggleDlna, ::toggleDlna)
         list += MenuItem(R.string.menu_ipv4, { onOff(ipv4Only) }, ::toggleIpv4, ::toggleIpv4)
         list += MenuItem(R.string.menu_wifi_lock, { onOff(streamWifiEnabled) }, ::toggleStreamWifi, ::toggleStreamWifi)
         list += MenuItem(R.string.menu_clock, { onOff(clockOn) }, { toggleClock() }, { toggleClock() })
@@ -996,7 +1301,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             { "›" },
             {}, { menuTrusted = true; menuIndex = 0 }
         )
-        list += MenuItem(
+        if (!preview) list += MenuItem(
             R.string.menu_update,
             { "v${BuildConfig.VERSION_CODE}" },
             { updater.check(manual = true) }, { updater.check(manual = true) }
@@ -1272,9 +1577,10 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     private val statusTicker = object : Runnable {
         override fun run() {
             try {
+                updateStats()
+                sampleSession()
                 statusJson = buildStatus()
                 updateClock()
-                updateStats()
             } catch (e: Exception) {
                 // will be retried on the next tick
             }
@@ -1304,6 +1610,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             visibility = android.view.View.GONE
         }
     }
+    private var outputFps = 0
     private var lastStatsFrames = 0L
     private var lastStatsSurface = 0L
     private var lastStatsSession: MirrorStats.Session? = null
@@ -1329,11 +1636,6 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
 
     /** While "Statistics" is on in the menu, a technical info panel in the top right (once a second). The diagnostic text is language-independent. */
     private fun updateStats() {
-        if (!statsOn) {
-            statsView.visibility = android.view.View.GONE
-            lastStatsAt = 0L // so the first frame rate after the panel opens is not an average over a long period
-            return
-        }
         val now = SystemClock.elapsedRealtime()
         val stats = MirrorStats.current
         val received = stats.frames
@@ -1345,6 +1647,11 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         lastStatsFrames = received
         lastStatsSurface = surface
         lastStatsAt = now
+        outputFps = surfaceFps.toInt().coerceAtLeast(0)
+        if (!statsOn) {
+            statsView.visibility = android.view.View.GONE
+            return
+        }
         val sb = StringBuilder()
         if (mirrorActive && lastMirrorW > 0) {
             sb.append("Mirror   ${lastMirrorW}x$lastMirrorH  in ${"%.0f".format(java.util.Locale.US, maxOf(0.0, fps))} fps\n")
@@ -1386,12 +1693,14 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val o = org.json.JSONObject()
         val playing = p != null && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED &&
-            (currentUpload != null || airplayVideoActive || playingUrl != null)
+            (albums.active || currentUpload != null || airplayVideoActive || playingUrl != null)
         when {
             mirrorActive -> o.put("state", "mirror").put("zoom", mirrorZoom.toDouble())
+            albums.current?.photo == true -> o.put("state", if (albums.paused) "paused" else "playing")
+                .put("title", albums.current?.title).put("photo", true)
             playing && p != null -> {
                 o.put("state", if (p.playbackState == Player.STATE_BUFFERING) "loading" else if (p.isPlaying) "playing" else "paused")
-                o.put("title", currentUpload?.name?.takeIf { it.isNotEmpty() } ?: playingUrl ?: "AirPlay")
+                o.put("title", albums.current?.title ?: currentUpload?.name?.takeIf { it.isNotEmpty() } ?: playingUrl ?: "AirPlay")
                 o.put("pos", p.currentPosition / 1000.0)
                 o.put("dur", if (p.duration > 0) p.duration / 1000.0 else 0.0)
             }
@@ -1404,12 +1713,33 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
             }
             else -> o.put("state", "idle")
         }
-        o.put("vol", audio.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble() / max)
+        val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble() / max
+        o.put("vol", volume)
+        if (dlnaEnabled) {
+            dlnaState = if (dlnaUri != null && playing && p != null) DlnaState(
+                when {
+                    p.playbackState == Player.STATE_BUFFERING -> "TRANSITIONING"
+                    p.playWhenReady -> "PLAYING"
+                    else -> "PAUSED_PLAYBACK"
+                }, p.currentPosition.coerceAtLeast(0L) / 1000, p.duration.coerceAtLeast(0L) / 1000,
+                (volume * 100).toInt(), audio.isStreamMute(AudioManager.STREAM_MUSIC)
+            ) else DlnaState(volume = (volume * 100).toInt())
+        }
+        if (mirrorActive) {
+            o.put("fps", outputFps)
+            o.put("width", lastMirrorW).put("height", lastMirrorH)
+            o.put("skips", MirrorStats.current.outputSkipped.get())
+        }
+        o.put("preset", MirrorPreset.current()?.name ?: "CUSTOM")
+        o.put("bufferMs", SyncSettings.effectiveJitterMs)
+        o.put("offsetMs", SyncSettings.offsetMs)
         o.put("name", serverName())
         connectedName?.let { o.put("device", it) }
         val q = org.json.JSONArray()
         uploadQueue.toList().forEach { q.put(it.name.ifEmpty { "video" }) }
+        albums.remaining.forEach { q.put(it) }
         o.put("queue", q)
+        o.put("settings", settingsJson())
         return o.toString()
     }
 
@@ -1449,6 +1779,8 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
 
     /** Plays an http(s) video address coming from the web page/bookmarklet with ExoPlayer (MP4, HLS ...). */
     private fun playUrl(url: String) {
+        albums.cancel()
+        dlnaUri = null
         val uri = Uri.parse(url)
         if (uri.scheme != "http" && uri.scheme != "https") return
         clearQueue()
@@ -1468,6 +1800,9 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     }
 
     private fun start(upload: Upload) {
+        photoView.visibility = View.GONE
+        albums.cancel()
+        dlnaUri = null
         playingUrl = null
         currentUpload = upload
         overlayView.visibility = android.view.View.GONE
@@ -1487,7 +1822,29 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val cmd = raw.substringBefore(':')
         val arg = if (raw.contains(':')) raw.substringAfter(':') else ""
+        if (cmd == "setting") {
+            remoteSetting(arg.substringBefore(':'), arg.substringAfter(':', ""))
+            return
+        }
+        if (albums.active) when (cmd) {
+            "playpause" -> return albums.pauseOrResume()
+            "next" -> return albums.step(1)
+            "prev" -> return albums.step(-1)
+            "stop" -> { albums.cancel(); overlayView.visibility = View.VISIBLE; return }
+        }
         when (cmd) {
+            "sync" -> {
+                when (arg) {
+                    "minus" -> setSyncOffset(SyncSettings.offsetMs - SyncSettings.STEP_MS)
+                    "plus" -> setSyncOffset(SyncSettings.offsetMs + SyncSettings.STEP_MS)
+                    "reset" -> setSyncOffset(0)
+                }
+                if (menuOpen) renderMenu()
+            }
+            "preset" -> MirrorPreset.values().firstOrNull { it.name == arg }?.let {
+                applyPreset(it)
+                if (menuOpen) renderMenu()
+            }
             "seek" -> arg.toDoubleOrNull()?.let { sec ->
                 val dur = p.duration
                 val ms = (sec * 1000).toLong().coerceAtLeast(0L)
@@ -1519,6 +1876,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                 overlayView.visibility = android.view.View.VISIBLE
             }
             "stop" -> {
+                dlnaUri = null
                 clearQueue()
                 p.stop()
                 overlayView.visibility = android.view.View.VISIBLE
@@ -1564,6 +1922,14 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         if (wasBouncing && isOkKey(keyCode)) return true
         if (event.repeatCount == 0) appendLog("Key: ${KeyEvent.keyCodeToString(keyCode)}")
         if (menuOpen) return menuKey(keyCode, event) || super.onKeyDown(keyCode, event)
+        if (albums.active) when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_DPAD_RIGHT -> { albums.step(1); return true }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_DPAD_LEFT -> { albums.step(-1); return true }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (event.repeatCount == 0) albums.pauseOrResume()
+                return true
+            }
+        }
         // MENU always opens the menu; OK also opens it (for remotes without a MENU key) on the QR or mirroring screen.
         if (keyCode == KeyEvent.KEYCODE_MENU ||
             (isOkKey(keyCode) && (mirrorActive || overlayView.visibility == android.view.View.VISIBLE))
@@ -1615,7 +1981,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         getString(R.string.qr_hint, serverUrl, pin, serverName())
 
     override fun serverName(): String =
-        getSharedPreferences("airplay", Context.MODE_PRIVATE).getString("serverName", null) ?: "TV Alici"
+        getSharedPreferences("airplay", Context.MODE_PRIVATE).getString("serverName", null) ?: if (preview) "TV Alici Test" else "TV Alici"
 
     override fun setServerName(raw: String): Boolean {
         val n = raw.replace(Regex("[\\p{Cntrl}@]"), " ").trim().replace(Regex("\\s+"), " ")
@@ -1627,6 +1993,7 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
         runOnUiThread {
             baseLabel = baseLabelText()
             updateAutostartHint()
+            if (dlnaEnabled) startDlna()
         }
         return true
     }
@@ -1640,11 +2007,14 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
 
     /** Stops everything and returns to the QR screen (used by the Back key and the sleep timer). */
     private fun stopPlayback() {
+        albums.cancel()
+        dlnaUri = null
         clearQueue()
         playingUrl = null
         player?.stop()
         photoView.visibility = android.view.View.GONE
         if (airplayVideoActive) endAirplayVideo()
+        reports.end("stopped")
         airplayServer?.stopAllMirrors()
         // stopAllMirrors does not call mirrorStopped(); if the flag is not reset, OK on the QR screen changes the jitter setting.
         mirrorActive = false
@@ -1700,6 +2070,10 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
                     "Wi-Fi lock held=${wifiLock?.isHeld == true}")
             }
             if (ipv4Only) airplayServer?.listen(true, lanChanges.ipv4)
+            if (dlnaEnabled && (changed || before != lanChanges.ipv4)) {
+                mainHandler.removeCallbacks(restartDlna)
+                mainHandler.postDelayed(restartDlna, 1200)
+            }
             if (changed) {
                 mainHandler.removeCallbacks(refreshDiscovery)
                 mainHandler.postDelayed(refreshDiscovery, 1000)
@@ -1781,6 +2155,10 @@ class MainActivity : AppCompatActivity(), VideoEvents, NameAdmin {
     }
 
     override fun onDestroy() {
+        reports.end("exit")
+        albums.cancel()
+        imageWorker.shutdownNow()
+        stopDlna()
         audioStreaming = false
         mirrorActive = false
         abandonAudioFocus()

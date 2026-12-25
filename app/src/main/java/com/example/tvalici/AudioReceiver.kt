@@ -53,6 +53,8 @@ class AudioReceiver(
     private var lostPackets = 0 // packets with skipped (missing) sequence numbers
     private var alacErrors = 0
     private var latePackets = 0 // repeated or late packets
+    private val submittedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val writtenFrames = java.util.concurrent.atomic.AtomicLong()
     private var ptsUs = 0L
 
     // Audio/video offset: audio delay is increased by writing silence and decreased by skipping samples.
@@ -279,6 +281,10 @@ class AudioReceiver(
             }
             buf.put(frame, 0, size)
             ptsUs += 10_884L // 480 samples / 44100 Hz
+            if (SyncSettings.autoSync) {
+                if (submittedAt.size >= 256) submittedAt.clear()
+                submittedAt[ptsUs] = System.nanoTime()
+            }
             c.queueInputBuffer(idx, 0, size, ptsUs, 0)
         } catch (e: Exception) {
             if (running) log("Audio decoder error: ${e.javaClass.simpleName} ${e.message}")
@@ -306,7 +312,15 @@ class AudioReceiver(
                                     skipBytes -= s
                                     n -= s
                                 }
-                                if (n > 0) t.write(out, n, AudioTrack.WRITE_BLOCKING)
+                                val at = submittedAt.remove(info.presentationTimeUs)
+                                if (at != null && SyncSettings.mirrorLive) {
+                                    val played = t.playbackHeadPosition.toLong() and 0xffffffffL
+                                    val pending = (writtenFrames.get() - played).coerceAtLeast(0)
+                                    val now = System.nanoTime()
+                                    SyncSettings.audioPathMs = (now - at) / 1_000_000 + pending * 1000 / outRate
+                                    SyncSettings.audioAtNs = now
+                                }
+                                if (n > 0) writeTracked(t, out, n)
                             }
                             c.releaseOutputBuffer(i, false)
                         }
@@ -320,6 +334,11 @@ class AudioReceiver(
     }
 
     /** If the audio delay in SyncSettings changed, adds silence or skips a short part. */
+    private fun writeTracked(t: AudioTrack, buffer: ByteBuffer, count: Int) {
+        val bytes = t.write(buffer, count, AudioTrack.WRITE_BLOCKING)
+        if (bytes > 0) writtenFrames.addAndGet((bytes / (2 * outChannels)).toLong())
+    }
+
     private fun applyDelay(t: AudioTrack) {
         val want = SyncSettings.audioDelayMs
         if (want == appliedDelayMs) return
@@ -329,7 +348,7 @@ class AudioReceiver(
             val cancel = minOf(skipBytes, bytes)
             skipBytes -= cancel
             bytes -= cancel
-            if (bytes > 0) t.write(ByteBuffer.allocate(bytes), bytes, AudioTrack.WRITE_BLOCKING)
+            if (bytes > 0) writeTracked(t, ByteBuffer.allocate(bytes), bytes)
         } else {
             skipBytes += (appliedDelayMs - want) * outRate / 1000 * frameBytes
         }
@@ -367,6 +386,7 @@ class AudioReceiver(
             t.setVolume(gain)
             t.play()
             track?.release()
+            writtenFrames.set(0)
             track = t
             log("Audio output: ${rate} Hz, $channels channels")
         } catch (e: Exception) {
@@ -406,6 +426,8 @@ class AudioReceiver(
             track?.pause()
             track?.flush()
             track?.play()
+            writtenFrames.set(0)
+            submittedAt.clear()
             appliedDelayMs = 0 // the silence added together with the emptied buffer is gone too
             skipBytes = 0
         } catch (e: Exception) {

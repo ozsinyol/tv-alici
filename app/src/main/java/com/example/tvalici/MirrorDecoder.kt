@@ -26,6 +26,7 @@ class MirrorDecoder(
     internal fun recycleFrameBuffer(data: ByteArray) = pool.recycle(data)
 
     private val startCode = byteArrayOf(0, 0, 0, 1)
+    private val rotation = SyncSettings.rotation
     private var currentWidth = 0
     private var currentHeight = 0
 
@@ -101,6 +102,7 @@ class MirrorDecoder(
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(startCode + sps))
             format.setByteBuffer("csd-1", ByteBuffer.wrap(startCode + pps))
+            if (rotation != 0) format.setInteger(MediaFormat.KEY_ROTATION, rotation)
             format.setInteger("low-latency", 1) // ignored on older versions
             format.setInteger(MediaFormat.KEY_PRIORITY, 0) // real-time
             // Run the decoder at full speed (the real-time hint); it should not stay in a low-power/low-speed mode.
@@ -201,7 +203,7 @@ class MirrorDecoder(
                 w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1
                 h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
             }
-            if (w > 0 && h > 0) onSize(w, h)
+            if (w > 0 && h > 0) { if (rotation % 180 == 0) onSize(w, h) else onSize(h, w) }
         } catch (e: Exception) {
             log("Could not read the output size: ${e.message}")
         }

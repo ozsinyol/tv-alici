@@ -132,8 +132,7 @@ class MirrorReceiver(
         val jitSamples = LongArray(300)
         var srcGapOver50 = 0
         // Automatic buffer: the needed buffer is computed from the jitter of the last 150 frames.
-        val adaptSamples = LongArray(150)
-        var adaptCount = 0
+        val adaptive = AdaptiveBuffer()
         while (running) {
             input.readFully(header)
             val size = hb.getInt(0)
@@ -205,12 +204,11 @@ class MirrorReceiver(
                                 if ((ts - lastTs).toDouble() * 1000.0 / 4294967296.0 > 50.0) srcGapOver50++
                             }
                             jitSamples[frames % 300] = j
-                            if (frames > 0 && SyncSettings.jitterBufferMs < 0) {
-                                adaptSamples[adaptCount++] = j
-                                if (adaptCount == adaptSamples.size) {
-                                    autoTune(adaptSamples)
-                                    adaptCount = 0
-                                }
+                            val current = SyncSettings.autoJitterMs
+                            val next = adaptive.sample(j, current, SyncSettings.jitterBufferMs == SyncSettings.AUTO)
+                            if (next != current && SyncSettings.jitterBufferMs == SyncSettings.AUTO) {
+                                SyncSettings.autoJitterMs = next
+                                log("Auto buffer: $current -> $next ms")
                             }
                             lastTs = ts
                             val targetNs = if (bufferNs > 0) now - j + bufferNs else 0L
@@ -250,46 +248,12 @@ class MirrorReceiver(
         }
     }
 
+    private fun fmtMs(ns: Long): String = "${ns / 1_000_000}.${(ns % 1_000_000) / 100_000}"
+
     /**
      * AVCC (4-byte length) -> Annex-B (00 00 00 01), in place.
      * Returns: FRAME_INVALID, FRAME_DELTA (P frame) or FRAME_IDR (key frame, contains NAL type 5).
      */
-    private var lowWindows = 0
-
-    /**
-     * Automatic buffer: the 98th-percentile jitter of the last window + 10 ms, rounded up to 20 ms (40-160 ms).
-     * It grows immediately (at most +40 ms per window); it shrinks only when 3 windows in a row are low, and in 20 ms steps:
-     * when the buffer changes, the audio gets the same amount of silence added/skipped, so frequent changes are audible.
-     */
-    private fun autoTune(samples: LongArray) {
-        val sorted = samples.copyOf().also { it.sort() }
-        val p98Ms = sorted[sorted.size * 98 / 100] / 1_000_000
-        val desired = (((p98Ms + AUTO_MARGIN_MS + 19) / 20) * 20).toInt()
-            .coerceIn(SyncSettings.AUTO_MIN_MS, SyncSettings.AUTO_MAX_MS)
-        val cur = SyncSettings.autoJitterMs
-        var next = cur
-        when {
-            desired > cur -> {
-                lowWindows = 0
-                next = minOf(desired, cur + 40)
-            }
-            desired < cur -> {
-                lowWindows++
-                if (lowWindows >= 3) {
-                    lowWindows = 0
-                    next = cur - 20
-                }
-            }
-            else -> lowWindows = 0
-        }
-        if (next != cur) {
-            SyncSettings.autoJitterMs = next
-            log("Auto buffer: $cur -> $next ms (98% of jitter ${p98Ms} ms)")
-        }
-    }
-
-    private fun fmtMs(ns: Long): String = "${ns / 1_000_000}.${(ns % 1_000_000) / 100_000}"
-
     private fun toAnnexB(data: ByteArray, size: Int): Int {
         var pos = 0
         var idr = false
@@ -346,6 +310,5 @@ class MirrorReceiver(
         const val FRAME_INVALID = 0
         const val FRAME_DELTA = 1
         const val FRAME_IDR = 2
-        const val AUTO_MARGIN_MS = 10L
     }
 }

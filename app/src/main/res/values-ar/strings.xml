@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">قفل Wi-Fi</string>
     <string name="reconnect_airplay">أعد توصيل AirPlay لتطبيق الإعداد.</string>
     <string name="no_ipv4">لا يوجد عنوان IPv4. أوقف وضع IPv4 فقط لاستخدام IPv6.</string>
+    <string name="menu_preset">وضع انعكاس الشاشة</string>
+    <string name="preset_game">ألعاب</string>
+    <string name="preset_balanced">متوازن</string>
+    <string name="preset_cinema">سينما</string>
+    <string name="preset_custom">مخصص</string>
+    <string name="menu_rotation">تدوير</string>
+    <string name="menu_profile">ملف العرض</string>
+    <string name="menu_auto_sync">مزامنة تلقائية</string>
+    <string name="stop_mirror_first">أوقف AirPlay قبل تشغيل الألبوم.</string>
 </resources>

@@ -10,6 +10,7 @@ val appVersionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
 // The signing key lives only in GitHub Secrets; the workflow passes KEYSTORE_PATH and the passwords through the environment.
 // In a local build (no key), Android's default debug key is used; this APK
 // does not pass the in-app update verification.
+val localPreview = providers.gradleProperty("localPreview").orNull == "true"
 val keystorePath: String? = System.getenv("KEYSTORE_PATH")
 
 android {
@@ -18,6 +19,7 @@ android {
 
     defaultConfig {
         applicationId = "com.example.tvalici"
+        manifestPlaceholders["launcherName"] = "AirPlay for Android"
         minSdk = 23
         targetSdk = 34
         versionCode = appVersionCode
@@ -56,7 +58,11 @@ android {
 
     buildTypes {
         getByName("debug") {
-            if (keystorePath != null) signingConfig = signingConfigs.getByName("ci")
+            if (localPreview) {
+                applicationIdSuffix = ".preview"
+                versionNameSuffix = "-preview"
+                manifestPlaceholders["launcherName"] = "TV Alici Test"
+            } else if (keystorePath != null) signingConfig = signingConfigs.getByName("ci")
         }
         // The published APK: not debuggable, optimized native code. It is signed with the SAME key as debug
         // (UPDATE_CERT_SHA256 does not change; the app on devices updates in place). If there is no key

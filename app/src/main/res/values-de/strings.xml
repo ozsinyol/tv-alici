@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">WLAN-Sperre</string>
     <string name="reconnect_airplay">AirPlay erneut verbinden.</string>
     <string name="no_ipv4">Keine IPv4-Adresse. Für IPv6 den IPv4-Modus ausschalten.</string>
+    <string name="menu_preset">Spiegelungsmodus</string>
+    <string name="preset_game">Spiel</string>
+    <string name="preset_balanced">Ausgewogen</string>
+    <string name="preset_cinema">Kino</string>
+    <string name="preset_custom">Individuell</string>
+    <string name="menu_rotation">Drehung</string>
+    <string name="menu_profile">Bildprofil</string>
+    <string name="menu_auto_sync">Automatische A/V-Synchronisierung</string>
+    <string name="stop_mirror_first">AirPlay vor der Albumwiedergabe beenden.</string>
 </resources>

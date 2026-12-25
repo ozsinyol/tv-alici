@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">Blocco Wi-Fi</string>
     <string name="reconnect_airplay">Ricollega AirPlay per applicare la modifica.</string>
     <string name="no_ipv4">IPv4 non disponibile. Disattiva la modalità solo IPv4 per usare IPv6.</string>
+    <string name="menu_preset">Modalità duplicazione</string>
+    <string name="preset_game">Gioco</string>
+    <string name="preset_balanced">Bilanciato</string>
+    <string name="preset_cinema">Cinema</string>
+    <string name="preset_custom">Personalizzato</string>
+    <string name="menu_rotation">Rotazione</string>
+    <string name="menu_profile">Profilo video</string>
+    <string name="menu_auto_sync">Sincronizzazione automatica</string>
+    <string name="stop_mirror_first">Interrompi AirPlay prima di riprodurre un album.</string>
 </resources>

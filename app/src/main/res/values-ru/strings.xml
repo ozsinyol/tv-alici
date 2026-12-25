@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">Блокировка Wi-Fi</string>
     <string name="reconnect_airplay">Переподключите AirPlay для применения настроек.</string>
     <string name="no_ipv4">Нет адреса IPv4. Для IPv6 отключите режим «Только IPv4».</string>
+    <string name="menu_preset">Режим трансляции</string>
+    <string name="preset_game">Игра</string>
+    <string name="preset_balanced">Баланс</string>
+    <string name="preset_cinema">Кино</string>
+    <string name="preset_custom">Свой</string>
+    <string name="menu_rotation">Поворот</string>
+    <string name="menu_profile">Профиль видео</string>
+    <string name="menu_auto_sync">Автосинхронизация</string>
+    <string name="stop_mirror_first">Перед запуском альбома остановите AirPlay.</string>
 </resources>

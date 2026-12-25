@@ -76,6 +76,7 @@ class VideoInfo(
  */
 class AirPlayServer(
     private val port: Int,
+    private val displayLimit: () -> VideoLimit,
     private val airplay: AirPlayInfo,
     private val events: MirrorEvents,
     private val video: VideoEvents,
@@ -828,13 +829,14 @@ class AirPlayServer(
         display.put("uuid", NSString("e0ff8a27-6738-3d56-8a16-cc53aacee925"))
         display.put("widthPhysical", NSNumber(0))
         display.put("heightPhysical", NSNumber(0))
-        display.put("width", NSNumber(1920))
-        display.put("height", NSNumber(1080))
-        display.put("widthPixels", NSNumber(1920))
-        display.put("heightPixels", NSNumber(1080))
+        val limit = displayLimit()
+        display.put("width", NSNumber(limit.width))
+        display.put("height", NSNumber(limit.height))
+        display.put("widthPixels", NSNumber(limit.width))
+        display.put("heightPixels", NSNumber(limit.height))
         display.put("rotation", NSNumber(false))
-        display.put("refreshRate", NSNumber(1.0 / 60.0))
-        display.put("maxFPS", NSNumber(60))
+        display.put("refreshRate", NSNumber(1.0 / limit.fps))
+        display.put("maxFPS", NSNumber(limit.fps))
         display.put("overscanned", NSNumber(false))
         display.put("features", NSNumber(14))
         d.put("displays", NSArray(display))

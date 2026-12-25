@@ -67,4 +67,14 @@
     <string name="menu_wifi_lock">Wi-Fi lock</string>
     <string name="reconnect_airplay">Reconnect AirPlay to apply the setting.</string>
     <string name="no_ipv4">No IPv4 address. Turn off IPv4 only to use IPv6.</string>
+    <string name="menu_preset">Mirroring mode</string>
+    <string name="preset_game">Game</string>
+    <string name="preset_balanced">Balanced</string>
+    <string name="preset_cinema">Cinema</string>
+    <string name="preset_custom">Custom</string>
+    <string name="menu_dlna" translatable="false">DLNA</string>
+    <string name="menu_rotation">Rotation</string>
+    <string name="menu_profile">Display profile</string>
+    <string name="menu_auto_sync">Auto A/V sync</string>
+    <string name="stop_mirror_first">Stop AirPlay before starting an album.</string>
 </resources>

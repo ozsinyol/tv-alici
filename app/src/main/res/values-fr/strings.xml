@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">Verrou Wi-Fi</string>
     <string name="reconnect_airplay">Reconnectez AirPlay pour appliquer le réglage.</string>
     <string name="no_ipv4">Aucune adresse IPv4. Désactivez le mode IPv4 uniquement pour utiliser IPv6.</string>
+    <string name="menu_preset">Mode de recopie</string>
+    <string name="preset_game">Jeu</string>
+    <string name="preset_balanced">Équilibré</string>
+    <string name="preset_cinema">Cinéma</string>
+    <string name="preset_custom">Personnalisé</string>
+    <string name="menu_rotation">Rotation</string>
+    <string name="menu_profile">Profil vidéo</string>
+    <string name="menu_auto_sync">Synchro automatique</string>
+    <string name="stop_mirror_first">Arrêtez AirPlay avant de lancer un album.</string>
 </resources>

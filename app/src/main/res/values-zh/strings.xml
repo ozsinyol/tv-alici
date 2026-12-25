@@ -67,4 +67,13 @@
     <string name="menu_wifi_lock">Wi-Fi 锁定</string>
     <string name="reconnect_airplay">重新连接 AirPlay 以应用设置。</string>
     <string name="no_ipv4">没有 IPv4 地址。请关闭仅用 IPv4 模式以使用 IPv6。</string>
+    <string name="menu_preset">镜像模式</string>
+    <string name="preset_game">游戏</string>
+    <string name="preset_balanced">均衡</string>
+    <string name="preset_cinema">影院</string>
+    <string name="preset_custom">自定义</string>
+    <string name="menu_rotation">旋转</string>
+    <string name="menu_profile">显示配置</string>
+    <string name="menu_auto_sync">自动同步</string>
+    <string name="stop_mirror_first">播放相册前请停止 AirPlay。</string>
 </resources>

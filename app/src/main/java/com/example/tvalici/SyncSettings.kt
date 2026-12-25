@@ -39,8 +39,14 @@ object SyncSettings {
 
     val activeJitterMs: Int get() = if (mirrorLive) effectiveJitterMs else 0
 
-    val videoDelayMs: Int get() = maxOf(offsetMs, 0)
-    val audioDelayMs: Int get() = maxOf(-offsetMs, 0) + activeJitterMs
+    @Volatile var autoSync = false
+    @Volatile var correctionMs = 0
+    @Volatile var audioPathMs = -1L
+    @Volatile var audioAtNs = 0L
+    @Volatile var rotation = 0
+    private val adjusted: Int get() = (offsetMs + if (autoSync && mirrorLive) correctionMs else 0).coerceIn(-MAX_MS, MAX_MS)
+    val videoDelayMs: Int get() = maxOf(adjusted, 0)
+    val audioDelayMs: Int get() = maxOf(-adjusted, 0) + activeJitterMs
 }
 
 /** Per-connection counters: late callbacks from an old decoder cannot affect a new session. */
@@ -59,4 +65,78 @@ object MirrorStats {
     }
 
     @Volatile var current = Session()
+}
+
+/** A shortcut for the configured buffer. Automatic tuning never changes the selected preset. */
+internal enum class MirrorPreset(val bufferMs: Int) {
+    GAME(0), BALANCED(SyncSettings.AUTO), CINEMA(120);
+
+    companion object {
+        fun current(): MirrorPreset? = values().firstOrNull { it.bufferMs == SyncSettings.jitterBufferMs }
+
+        fun step(forward: Boolean): MirrorPreset {
+            val selected = current() ?: return BALANCED
+            val options = values()
+            val index = selected.ordinal + if (forward) 1 else -1
+            return options[(index + options.size) % options.size]
+        }
+    }
+}
+
+/** In automatic mode react early to sustained lateness, then wait a full
+ * window before changing the audio and video delay again. */
+internal class AdaptiveBuffer {
+    private val samples = LongArray(150)
+    private var count = 0
+    private var late = 0
+    private var lowWindows = 0
+    private var earlyAllowed = true
+
+    fun sample(jitterNs: Long, current: Int, automatic: Boolean): Int {
+        if (!automatic) {
+            count = 0
+            late = 0
+            lowWindows = 0
+            earlyAllowed = true
+            return current
+        }
+        samples[count++] = jitterNs
+        if (jitterNs > current * 1_000_000L) late++
+        val full = count == samples.size
+        if (!full && !(earlyAllowed && count == 60 && late >= 6)) return current
+        val sorted = samples.copyOf(count).apply { sort() }
+        val p98 = sorted[count * 98 / 100] / 1_000_000L
+        val desired = (((p98 + 29) / 20) * 20).toInt()
+            .coerceIn(SyncSettings.AUTO_MIN_MS, SyncSettings.AUTO_MAX_MS)
+        count = 0
+        late = 0
+        earlyAllowed = full
+        lowWindows = if (full && desired < current) lowWindows + 1 else 0
+        if (desired > current) return minOf(desired, current + 40)
+        if (lowWindows >= 3) {
+            lowWindows = 0
+            return current - 20
+        }
+        return current
+    }
+}
+
+/** Slow, bounded correction for differences between local audio and video pipeline delays.
+ * Source capture and downstream display/audio hardware delays are not observable here. */
+internal class DelayTracker {
+    private val samples = IntArray(5)
+    private var index = 0
+    fun reset() { index = 0 }
+    fun sample(audioMs: Long, videoMs: Long, manual: Int, correction: Int): Int {
+        if (audioMs !in 0..750 || videoMs !in 0..750) {
+            reset()
+            return correction
+        }
+        samples[index++] = (audioMs - videoMs).toInt() + manual
+        if (index < samples.size) return correction
+        reset()
+        val median = samples.sorted()[2]
+        if (kotlin.math.abs(median) < 15) return correction
+        return (correction + median.coerceIn(-10, 10)).coerceIn(-60, 60)
+    }
 }

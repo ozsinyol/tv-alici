@@ -91,6 +91,7 @@ QR ekranındayken ya da ekran yansıtma sırasında kumandanın **MENU** tuşuna
 | Açılışta otomatik başlat | SOL/SAĞ/OK açıp kapatır |
 | Uyku zamanlayıcısı | SOL/SAĞ kapalı → 15 → 30 → 60 → 90 → 120 dk, OK kapatır; süre dolunca oynatma ve yansıtma durur, QR ekranına dönülür (yalnızca o oturumda geçerli) |
 | Ses/görüntü kayması | SOL/SAĞ ±20 ms, OK sıfırlar |
+| Yansıtma modu | SOL/SAĞ veya OK ile Oyun (0 ms), Dengeli (otomatik) ve Sinema (120 ms) arasında geçiş yapılır. Diğer elle ayarlanan değerler Özel olarak görünür. |
 | Görüntü tamponu | SOL/SAĞ ±20 ms (0 = kapalı), OK otomatiğe döner |
 | Yakınlaştırma (yalnızca yansıtırken) | SOL/SAĞ ×1,25, OK 1× |
 | Ekrana sığdırma | SOL/SAĞ/OK: Sığdır ↔ Doldur (kırparak); yansıtırken ve kayıtlı |
@@ -161,3 +162,41 @@ Notlar: Uygulama TV'de açık (QR ekranında) olmalıdır. Uygulamaya "bilinmeye
 ## Katkı ve güvenlik
 
 Derleme, proje yapısı ve çeviri kuralları için [CONTRIBUTING.md](CONTRIBUTING.md) (İngilizce), güvenlik açığını özel olarak bildirmek için [SECURITY.md](SECURITY.md) (İngilizce) dosyasına bakın.
+
+## v76 yerel deneme sürümü
+
+**TV Alici Test** ayrı bir uygulama olarak kurulur. v74 ayarları, PIN kodu ve güvenilen cihazlar taşınmaz. Denemede yeni QR kodunu kullanın. Kumanda 8081, AirPlay 7001 numaralı bağlantı noktasındadır. Test uygulaması otomatik güncelleme aramaz. Deneme bitince yalnızca test uygulamasını kaldırabilirsiniz.
+
+- TV menüsünden veya telefon kumandasından yansıtma modunu seçin. Oyun, ek görüntü tamponunu kapatır. Dengeli, ağdaki dalgalanmalara göre 40–160 ms arasında ayar yapar. Sinema 120 ms kullanır. Manuel ayar 0 veya 120 ms dışında ise Özel görünür.
+- Dengeli modda ilk 60 karenin en az 6 tanesi tamponu aşarsa daha erken artış yapılabilir. Sonrasında en az bir tam ölçüm penceresi beklenir. Tampon ancak üç sakin pencere sonrasında 20 ms azalır.
+- Telefon kumandası yansıtma sırasında çözünürlüğü ve saniyede Android görüntü yüzeyine gönderilen kare sayısını gösterir. A/V düğmeleri ses ve görüntü kaymasını 20 ms değiştirir. Ortadaki düğme sıfırlar.
+- Ana ekranda QR kodu ve bağlantı bilgileri ekran oranına göre yerleşir. QR kodunda PIN bulunduğu için ekran görüntüsünü herkese açık paylaşmayın.
+
+### DLNA denemesi
+
+TV menüsünde DLNA seçeneği başlangıçta kapalıdır. Güvendiğiniz yerel ağda açın. Android veya Windows üzerinde UPnP AV destekli bir gönderici kullanarak aynı IPv4 alt ağındaki cihazdan kendi sunduğu MP4 veya MP3 dosyasını seçin. TV Alici Test alıcısına gönderin ve TV’de izin verin. AirPlay oturumunu önce bitirin. Güvenilen cihaz izinleri IP adresine dayalıdır ve AirPlay ile paylaşılır.
+
+Bu sürüm temel MediaRenderer işlevleri sunar. Göndericide barındırılan HTTP(S) medya adresi sayısal IPv4 adresi içermelidir. Ayrı bir NAS, internet adresi, alan adı, IPv6, olay aboneliği gerektiren denetleyiciler ve medya kitaplığı tarama desteklenmez. Akışın formatı ve cihazın çözücü desteği oynatmayı etkiler. DLNA sertifikasyonu yapılmadı.
+
+### Yerel derleme ve test
+
+JDK 17, Gradle 8.9, Android SDK 34, NDK 26.1.10909125 ve CMake 3.22.1 ile proje kökünde çalıştırın.
+
+```sh
+VERSION_CODE=76 gradle -PlocalPreview=true :app:assembleDebug
+bash tests/run-mirror-pipeline.sh
+JSON_JAR=/path/to/json-20240303.jar bash tests/run-receiver-tests.sh
+```
+
+İkinci test betiği Kotlin derleyicisi ve Gradle önbelleğindeki NanoHTTPD 2.3.1 kitaplığını kullanır. Gerekirse NANOHTTPD_JAR değişkenini ayarlayın. Keşif testi için yerel UDP 1900 ve IPv6 geri döngüsü gerekir.
+
+### v76 kullanım notları
+
+- TV'deki test QR kodunu Android, iPhone veya Windows tarayıcısında açın. Yerel ağa erişim izni gerekebilir. Aynı anda tek alıcıyı çalıştırın.
+- **Gönder → Albümler ve oynatma listeleri** bölümünde bir ad girin ve fotoğraf ya da video seçin. Dosyalar uygulama verilerinde kalır. Test uygulamasını kaldırmak bu dosyaları da siler. Orijinalleri saklayın. Normal gönderim geçicidir.
+- En fazla 40 albüm, albüm başına 200 öğe ve dosya başına 2 GiB video, 32 MiB fotoğraf veya 2 MiB UTF-8 SRT kabul edilir. TV'de 128 MiB boş alan bırakılır. Dosya türü desteği cihaza bağlıdır.
+- Fotoğraflar için 1–120 saniye belirleyin. Video satırında **+ SRT** ile altyazı ekleyin. Sıralamayı değiştirdikten sonra albümü yeniden başlatın. Sağ ve sol tuşlar öğe değiştirir, OK duraklatır. Son öğeden sonra ana ekran açılır. Fotoğrafı duvar kâğıdı yaptığınızda ayrı bir kopyası saklanır.
+- **Ayarlar → TV ve cihaz profili** içinde otomatik seçim ekran ve AVC çözücüsünün bildirdiği yetenekleri kullanır. Üst sınır 1080p60. Gönderici daha düşük hız veya çözünürlük kullanabilir. Profil ve yansıtma açısı için yeniden bağlanın. Yerel A/V düzeltmesi isteğe bağlıdır. Beş örneğin ortanca değerine göre her adımda en fazla 10 ms, toplamda ±60 ms düzeltir. Harici ses sisteminin gecikmesini ölçemez.
+- Mi TV Stick için başlangıçta Dengeli, otomatik profil, Wi-Fi kilidi açık ve yalnızca IPv4 seçeneği kapalı kalsın. Yerel ağ testi her yönde 2 MiB aktarır ve HTTP yanıt süresini gösterir.
+- **Günlük** ekranındaki son 60 kayıt yereldir. Yansıtma oturumları, ortalama FPS, kuyruk, kayıplar ve tanınan hata türleri burada bulunur. Kapatılan oturum tek başına arıza sayılmaz. TXT'yi siz paylaşabilirsiniz. Otomatik olarak dışarı gönderilmez. Sürüm notları **Güncelleme** ekranındadır.
+- Test betiğindeki JSON_JAR için org.json:json:20240303 dosyasının yerel yolunu verin. Android derlemesi sistemin JSON sınıflarını kullanır.

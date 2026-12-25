@@ -32,7 +32,7 @@ interface NameAdmin {
     fun setServerName(raw: String): Boolean
 }
 
-class VideoServer(
+internal class VideoServer(
     port: Int,
     private val dir: File,
     private val pin: String,
@@ -47,7 +47,12 @@ class VideoServer(
     private val trust: TrustAdmin,
     private val names: NameAdmin,
     /** The /api/status response (JSON); MainActivity updates it once a second. */
-    private val status: () -> String
+    private val status: () -> String,
+    private val shelf: MediaShelf,
+    private val reports: SessionReports,
+    private val playAlbum: (List<ShelfItem>, Int) -> Unit,
+    private val wallpaper: (File?) -> Unit,
+    private val controls: String
 ) : NanoHTTPD(port) {
 
     private class Fail {
@@ -74,6 +79,8 @@ class VideoServer(
         val get = session.method == Method.GET
         val post = session.method == Method.POST
         return when {
+            path == "/controls.js" && get -> newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", controls).apply { addHeader("Cache-Control","no-store") }
+            path.startsWith("/tools/") -> tools(session)
             path == "/upload" && session.method == Method.PUT -> handleUpload(session)
             path == "/update-apk" && session.method == Method.PUT -> handleApkUpload(session)
             path == "/api/version" && get -> {
@@ -188,6 +195,57 @@ class VideoServer(
             return text("OK")
         }
         return text(trust.trustedList().joinToString("\n"))
+    }
+
+    private val payload by lazy { ByteArray(2097152).also { java.util.Random().nextBytes(it) } }
+
+    private fun tools(session: IHTTPSession): Response {
+        authFail(session, session.headers["x-pin"])?.let { it.closeConnection(true); return it }
+        val args = session.parms
+        val album = args["album"].orEmpty()
+        val id = args["id"].orEmpty()
+        val size = session.headers["content-length"]?.toLongOrNull() ?: -1L
+        return try {
+            when (session.method.name + " " + session.uri) {
+                "GET /tools/albums" -> text(shelf.json())
+                "GET /tools/reports" -> text(reports.json())
+                "POST /tools/clear" -> { reports.clear(); text("OK") }
+                "GET /tools/speed" -> newFixedLengthResponse(Response.Status.OK, "application/octet-stream",
+                    payload.inputStream(), payload.size.toLong())
+                "PUT /tools/speed" -> {
+                    require(size == payload.size.toLong())
+                    val buf = ByteArray(32768)
+                    var left = size.toInt()
+                    while (left > 0) {
+                        val n = session.inputStream.read(buf, 0, minOf(left, buf.size))
+                        require(n > 0)
+                        left -= n
+                    }
+                    text("OK")
+                }
+                "PUT /tools/file" -> {
+                    shelf.upload(album, args["name"].orEmpty(), args["kind"].orEmpty(), id, session.inputStream, size)
+                    text("OK")
+                }
+                "POST /tools/action" -> {
+                    when (val op = args["op"].orEmpty()) {
+                        "play" -> {
+                            val list = shelf.playlist(album)
+                            val start = if (id.isEmpty()) 0 else list.indexOfFirst { it.id == id }
+                            require(start in list.indices)
+                            playAlbum(list.drop(start), args["seconds"]?.toIntOrNull() ?: 5)
+                        }
+                        "wall" -> wallpaper(shelf.playlist(album).first { it.id == id && it.photo }.file)
+                        else -> shelf.edit(album, id, op)
+                    }
+                    text("OK")
+                }
+                else -> text("Unknown request", Response.Status.NOT_FOUND)
+            }.apply { addHeader("Cache-Control", "no-store") }
+        } catch (_: Exception) {
+            text(L(session, "Dosya, boş alan veya işlem geçersiz", "Check file, free space or action"),
+                Response.Status.BAD_REQUEST).apply { closeConnection(true) }
+        }
     }
 
     private fun handleControl(session: IHTTPSession): Response {
@@ -392,6 +450,8 @@ class VideoServer(
   ul{list-style:none;padding:0;margin:0 0 12px;text-align:left}
   li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
   li button{min-height:36px;padding:6px 12px;font-size:14px}
+  #presetCard button{padding:8px 3px;font-size:14px;overflow-wrap:anywhere}
+  #presetCard button[aria-pressed=true]{background:var(--acc);color:var(--accfg)}
   .logActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .logActions button{padding:9px 4px;overflow-wrap:anywhere}
   #logStatus{margin:8px 0;color:var(--mut)}
@@ -433,7 +493,22 @@ class VideoServer(
         <input type="range" id="ses" min="0" max="100" value="50" aria-label="Volume">
       </div>
     </div>
+    <div class="card" id="presetCard" hidden>
+      <h2 data-i="menu_preset"></h2>
+      <div class="izgara g3">
+        <button class="gri" data-preset="GAME" data-i="preset_game"></button>
+        <button class="gri" data-preset="BALANCED" data-i="preset_balanced"></button>
+        <button class="gri" data-preset="CINEMA" data-i="preset_cinema"></button>
+      </div>
+      <div id="presetInfo" style="margin-top:10px;text-align:center"></div>
+    </div>
     <div class="card" id="zoomKart" hidden>
+      <h2 id="avSync">A/V</h2>
+      <div class="izgara g3" style="margin-bottom:14px">
+        <button class="gri" data-sync="minus">−20 ms</button>
+        <button class="gri" data-sync="reset">0 ms</button>
+        <button class="gri" data-sync="plus">+20 ms</button>
+      </div>
       <h2 data-i="h_zoom"></h2>
       <div class="izgara g3">
         <button class="gri" data-cmd="zoomout" aria-label="Zoom out">−</button>
@@ -525,6 +600,7 @@ class VideoServer(
 
 var DIL = {
   tr: {
+    menu_preset: "Yansıtma modu", preset_game: "Oyun", preset_balanced: "Dengeli", preset_cinema: "Sinema", preset_custom: "Özel",
     log_copy: 'Kopyala', log_save: 'TXT indir', log_share: 'Paylaş', log_done: 'Kopyalandı', log_select: 'Metin seçildi. Kopyala’ya dokunun.',
     tab_send: 'Gönder', tab_settings: 'Ayarlar', tab_update: 'Güncelle', tab_log: 'Günlük',
     h_url: 'Bağlantıdan oynat', btn_url: 'Oynat', btn_bm: 'Yer imi kodunu kopyala', note_bm: "Düz adresli (MP4/HLS) bir videoyu TV'de oynatmak için adresini yapıştırın. Safari'de AirPlay simgesi çıkmayan sitelerde: bu kodu bir yer imine yapıştırın, video sayfasındayken yer imine dokunun. blob/DRM'li videolarda (YouTube, Netflix) çalışmaz; onlar için ekran yansıtmayı kullanın.", m_url_sent: 'TV\'ye gönderildi.', m_copied: 'Kopyalandı.', h_send: "TV'ye gönder", btn_send: 'Gönder', h_remote: 'Kumanda', h_say: "TV'ye mesaj", btn_say: 'Göster',
@@ -543,6 +619,7 @@ var DIL = {
     m_uploaded: 'Yüklendi.', m_sending: 'Gönderiliyor, TV oynatmaya başlayabilir...', m_pick_video: 'Önce bir video seç.'
   },
   en: {
+    menu_preset: "Mirroring mode", preset_game: "Game", preset_balanced: "Balanced", preset_cinema: "Cinema", preset_custom: "Custom",
     log_copy: 'Copy', log_save: 'Download TXT', log_share: 'Share', log_done: 'Copied', log_select: 'Text selected. Tap Copy.',
     tab_send: 'Send', tab_settings: 'Settings', tab_update: 'Update', tab_log: 'Log',
     h_url: 'Play a link', btn_url: 'Play', btn_bm: 'Copy bookmarklet', note_bm: "Paste a direct (MP4/HLS) video address to play it on the TV. For sites where Safari shows no AirPlay icon: paste this code into a bookmark, then tap the bookmark while on the video page. Does not work for blob/DRM videos (YouTube, Netflix); use screen mirroring for those.", m_url_sent: 'Sent to the TV.', m_copied: 'Copied.', h_send: 'Send to TV', btn_send: 'Send', h_remote: 'Remote', h_say: 'Message on TV', btn_say: 'Show',
@@ -561,6 +638,7 @@ var DIL = {
     m_uploaded: 'Uploaded.', m_sending: 'Sending; the TV can start playing...', m_pick_video: 'Choose a video first.'
   },
   es: {
+    menu_preset: "Modo de duplicación", preset_game: "Juego", preset_balanced: "Equilibrado", preset_cinema: "Cine", preset_custom: "Personalizado",
     log_copy: 'Copiar', log_save: 'Descargar TXT', log_share: 'Compartir', log_done: 'Copiado', log_select: 'Texto seleccionado. Pulsa Copiar.',
     tab_send: 'Enviar', tab_settings: 'Ajustes', tab_update: 'Actualizar',
     tab_log: 'Registro', h_send: 'Enviar al televisor', btn_send: 'Enviar',
@@ -577,6 +655,7 @@ var DIL = {
     m_uploaded: 'Subido.', m_sending: 'Enviando; el televisor puede empezar a reproducir...', m_pick_video: 'Elige primero un vídeo.'
   },
   fr: {
+    menu_preset: "Mode de recopie", preset_game: "Jeu", preset_balanced: "Équilibré", preset_cinema: "Cinéma", preset_custom: "Personnalisé",
     log_copy: 'Copier', log_save: 'Télécharger TXT', log_share: 'Partager', log_done: 'Copié', log_select: 'Texte sélectionné. Touchez Copier.',
     tab_send: 'Envoyer', tab_settings: 'Réglages', tab_update: 'Mise à jour',
     tab_log: 'Journal', h_send: 'Envoyer au téléviseur', btn_send: 'Envoyer',
@@ -593,6 +672,7 @@ var DIL = {
     m_uploaded: 'Envoyé.', m_sending: 'Envoi en cours ; le téléviseur peut commencer la lecture...', m_pick_video: 'Choisissez d\'abord une vidéo.'
   },
   de: {
+    menu_preset: "Spiegelungsmodus", preset_game: "Spiel", preset_balanced: "Ausgewogen", preset_cinema: "Kino", preset_custom: "Individuell",
     log_copy: 'Kopieren', log_save: 'TXT speichern', log_share: 'Teilen', log_done: 'Kopiert', log_select: 'Text markiert. Auf Kopieren tippen.',
     tab_send: 'Senden', tab_settings: 'Einstellungen', tab_update: 'Update',
     tab_log: 'Protokoll', h_send: 'An den Fernseher senden', btn_send: 'Senden',
@@ -609,6 +689,7 @@ var DIL = {
     m_uploaded: 'Hochgeladen.', m_sending: 'Wird gesendet; der Fernseher kann mit der Wiedergabe beginnen...', m_pick_video: 'Wähle zuerst ein Video.'
   },
   pt: {
+    menu_preset: "Modo de espelhamento", preset_game: "Jogo", preset_balanced: "Equilibrado", preset_cinema: "Cinema", preset_custom: "Personalizado",
     log_copy: 'Copiar', log_save: 'Baixar TXT', log_share: 'Compartilhar', log_done: 'Copiado', log_select: 'Texto selecionado. Toque em Copiar.',
     tab_send: 'Enviar', tab_settings: 'Ajustes', tab_update: 'Atualizar',
     tab_log: 'Registro', h_send: 'Enviar para a TV', btn_send: 'Enviar',
@@ -625,6 +706,7 @@ var DIL = {
     m_uploaded: 'Enviado.', m_sending: 'Enviando; a TV pode começar a reproduzir...', m_pick_video: 'Escolha primeiro um vídeo.'
   },
   it: {
+    menu_preset: "Modalità duplicazione", preset_game: "Gioco", preset_balanced: "Bilanciato", preset_cinema: "Cinema", preset_custom: "Personalizzato",
     log_copy: 'Copia', log_save: 'Scarica TXT', log_share: 'Condividi', log_done: 'Copiato', log_select: 'Testo selezionato. Tocca Copia.',
     tab_send: 'Invia', tab_settings: 'Impostazioni', tab_update: 'Aggiorna',
     tab_log: 'Registro', h_send: 'Invia alla TV', btn_send: 'Invia',
@@ -641,6 +723,7 @@ var DIL = {
     m_uploaded: 'Caricato.', m_sending: 'Invio in corso; la TV può iniziare la riproduzione...', m_pick_video: 'Scegli prima un video.'
   },
   ru: {
+    menu_preset: "Режим трансляции", preset_game: "Игра", preset_balanced: "Баланс", preset_cinema: "Кино", preset_custom: "Свой",
     log_copy: 'Копировать', log_save: 'Скачать TXT', log_share: 'Поделиться', log_done: 'Скопировано', log_select: 'Текст выделен. Нажмите Копировать.',
     tab_send: 'Отправка', tab_settings: 'Настройки', tab_update: 'Обновление',
     tab_log: 'Журнал', h_send: 'Отправить на ТВ', btn_send: 'Отправить',
@@ -657,6 +740,7 @@ var DIL = {
     m_uploaded: 'Загружено.', m_sending: 'Отправка; телевизор может начать воспроизведение...', m_pick_video: 'Сначала выберите видео.'
   },
   ja: {
+    menu_preset: "ミラーリングモード", preset_game: "ゲーム", preset_balanced: "バランス", preset_cinema: "シネマ", preset_custom: "カスタム",
     log_copy: 'コピー', log_save: 'TXTを保存', log_share: '共有', log_done: 'コピーしました', log_select: '選択したテキストをコピーしてください。',
     tab_send: '送信', tab_settings: '設定', tab_update: 'アップデート',
     tab_log: 'ログ', h_send: 'テレビに送信', btn_send: '送信',
@@ -673,6 +757,7 @@ var DIL = {
     m_uploaded: 'アップロードしました。', m_sending: '送信中です。テレビは再生を開始できます...', m_pick_video: '先に動画を選択してください。'
   },
   ko: {
+    menu_preset: "미러링 모드", preset_game: "게임", preset_balanced: "균형", preset_cinema: "영화", preset_custom: "사용자 지정",
     log_copy: '복사', log_save: 'TXT 저장', log_share: '공유', log_done: '복사됨', log_select: '선택한 텍스트를 복사하세요.',
     tab_send: '보내기', tab_settings: '설정', tab_update: '업데이트',
     tab_log: '로그', h_send: 'TV로 보내기', btn_send: '보내기',
@@ -689,6 +774,7 @@ var DIL = {
     m_uploaded: '업로드했습니다.', m_sending: '보내는 중입니다. TV가 재생을 시작할 수 있습니다...', m_pick_video: '먼저 동영상을 선택하세요.'
   },
   zh: {
+    menu_preset: "镜像模式", preset_game: "游戏", preset_balanced: "均衡", preset_cinema: "影院", preset_custom: "自定义",
     log_copy: '复制', log_save: '下载 TXT', log_share: '分享', log_done: '已复制', log_select: '已选中文本，请点复制。',
     tab_send: '发送', tab_settings: '设置', tab_update: '更新',
     tab_log: '日志', h_send: '发送到电视', btn_send: '发送',
@@ -705,6 +791,7 @@ var DIL = {
     m_uploaded: '已上传。', m_sending: '正在发送;电视可以开始播放...', m_pick_video: '请先选择视频。'
   },
   ar: {
+    menu_preset: "وضع انعكاس الشاشة", preset_game: "ألعاب", preset_balanced: "متوازن", preset_cinema: "سينما", preset_custom: "مخصص",
     log_copy: 'نسخ', log_save: 'تنزيل TXT', log_share: 'مشاركة', log_done: 'تم النسخ', log_select: 'تم تحديد النص. اضغط على نسخ.',
     tab_send: 'إرسال', tab_settings: 'الإعدادات', tab_update: 'تحديث',
     tab_log: 'السجل', h_send: 'إرسال إلى التلفاز', btn_send: 'إرسال',
@@ -1017,6 +1104,7 @@ function cevrimdisi(e) {
 }
 
 function durumCiz(d) {
+  if(window.receiverStatus) window.receiverStatus(d);
   var chip = document.getElementById('chip');
   chip.className = 'chip on';
   document.getElementById('chipText').textContent = d.name || '';
@@ -1025,7 +1113,10 @@ function durumCiz(d) {
   var sub = document.getElementById('npSub');
   var calan = (d.state === 'playing' || d.state === 'paused' || d.state === 'loading');
   var title = '', altyazi = '';
-  if (d.state === 'mirror') title = L10('np_mirror');
+  if (d.state === 'mirror') {
+    title = L10('np_mirror');
+    if (d.width && d.height) altyazi = d.width + ' × ' + d.height + ' · ' + d.fps + ' FPS';
+  }
   else if (d.state === 'audio') { title = d.title || L10('np_audio'); altyazi = d.sub || ''; }
   else if (calan) title = d.title || '';
   else title = L10('np_idle');
@@ -1038,11 +1129,19 @@ function durumCiz(d) {
   if (!surukle) {
     seek.value = (calan && sureSn > 0) ? Math.round(d.pos / sureSn * 1000) : 0;
     dolgu(seek);
-    document.getElementById('tPos').textContent = dk(calan ? d.pos : 0);
+    document.getElementById('tPos').textContent = dk(calan ? (d.pos || 0) : 0);
   }
   document.getElementById('tDur').textContent = dk(calan ? sureSn : 0);
   if (!sesTut && typeof d.vol === 'number') { ses.value = Math.round(d.vol * 100); dolgu(ses); }
+  document.getElementById('avSync').textContent = 'A/V · ' + (d.offsetMs || 0) + ' ms';
   document.getElementById('zoomKart').hidden = d.state !== 'mirror';
+  document.getElementById('presetCard').hidden = !d.preset;
+  if (d.preset) {
+    presetButtons.forEach(function (btn) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.preset === d.preset));
+    });
+    document.getElementById('presetInfo').textContent = L10('preset_' + d.preset.toLowerCase()) + ' · ' + d.bufferMs + ' ms';
+  }
   var q = d.queue || [];
   document.getElementById('siraKart').hidden = !q.length;
   var ul = document.getElementById('sira');
@@ -1086,6 +1185,20 @@ ses.onchange = function () {
   setTimeout(function () { sesTut = false; }, 800);
 };
 
+document.querySelectorAll('[data-sync]').forEach(function (btn) {
+  btn.onclick = function () {
+    api('/control?cmd=sync&v=' + btn.dataset.sync, 'POST').then(function () { setTimeout(durumCek, 250); }).catch(hata);
+  };
+});
+var presetButtons = document.querySelectorAll('[data-preset]');
+presetButtons.forEach(function (btn) {
+  btn.onclick = function () {
+    api('/control?cmd=preset&v=' + btn.dataset.preset, 'POST').then(function () {
+      mesaj('');
+      setTimeout(durumCek, 250);
+    }).catch(hata);
+  };
+});
 var dugmeler = document.querySelectorAll('button[data-cmd]');
 for (var i = 0; i < dugmeler.length; i++) {
   dugmeler[i].onclick = function () {
@@ -1140,7 +1253,7 @@ dolgu(ses);
 sekmeAc(location.hash.slice(1), true);
 hepsiniYukle();
 </script>
-</body></html>
+<script src="/controls.js"></script></body></html>
 """
     }
 }
